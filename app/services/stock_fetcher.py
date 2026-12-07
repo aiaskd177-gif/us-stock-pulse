@@ -5,7 +5,7 @@ import hashlib
 import html
 import re
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
 from typing import Any
 from urllib.parse import quote_plus
@@ -56,6 +56,9 @@ _KR_NAME_BY_SYMBOL = {item["symbol"]: item["kr"].split()[0] for item in POPULAR_
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 CACHE_TTL_SECONDS = 180
 
+_APEWISDOM_CACHE: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
+APEWISDOM_TTL_SECONDS = 600
+
 
 def _make_id(prefix: str, key: str) -> str:
     digest = hashlib.sha1(key.encode("utf-8", errors="ignore")).hexdigest()[:12]
@@ -79,6 +82,11 @@ def _parse_datetime(value: Any) -> datetime:
         return datetime.fromtimestamp(value, tz=timezone.utc)
     if isinstance(value, str) and value.strip():
         s = value.strip()
+        for fmt in ("%b %d, %Y", "%b-%d-%y", "%Y-%m-%d", "%Y%m%d"):
+            try:
+                return datetime.strptime(s, fmt).replace(tzinfo=timezone.utc)
+            except Exception:
+                pass
         try:
             dt = datetime.fromisoformat(s.replace("Z", "+00:00"))
             return dt if dt.tzinfo else dt.replace(tzinfo=timezone.utc)
@@ -114,12 +122,49 @@ def _safe_float(val: Any) -> float | None:
     try:
         if val is None:
             return None
+        if isinstance(val, str):
+            cleaned = val.replace(",", "").replace("$", "").replace("%", "").strip()
+            if not cleaned or cleaned in ("-", "N/A"):
+                return None
+            val = cleaned
         f = float(val)
-        if f != f:  # NaN check
+        if f != f:  # NaN
             return None
         return f
     except Exception:
         return None
+
+
+def _parse_market_cap_str(val: str | None) -> float | None:
+    if not val:
+        return None
+    s = val.strip().upper().replace(",", "").replace("$", "")
+    mult = 1.0
+    if s.endswith("T"):
+        mult = 1e12
+        s = s[:-1]
+    elif s.endswith("B"):
+        mult = 1e9
+        s = s[:-1]
+    elif s.endswith("M"):
+        mult = 1e6
+        s = s[:-1]
+    num = _safe_float(s)
+    return num * mult if num is not None else None
+
+
+def _recom_score_to_key(score: float | None) -> str:
+    if score is None:
+        return ""
+    if score <= 1.5:
+        return "strong_buy"
+    if score <= 2.3:
+        return "buy"
+    if score <= 3.3:
+        return "hold"
+    if score <= 4.2:
+        return "underperform"
+    return "sell"
 
 
 def _guess_sentiment(text: str, default: str = "neutral") -> str:
@@ -127,16 +172,16 @@ def _guess_sentiment(text: str, default: str = "neutral") -> str:
     bull_words = (
         "upgrade", "outperform", "overweight", "buy", "raises target", "raise price target",
         "beats", "surge", "rally", "bullish", "record", "breakout", "growth", "soars", "strong",
-        "partnership", "contract", "approval", "moon", "calls",
+        "partnership", "contract", "approval", "moon", "calls", "상향", "급등", "호실적", "매수",
     )
     bear_words = (
         "downgrade", "underperform", "underweight", "sell", "cuts target", "cut price target",
         "lower price target", "miss", "plunge", "drop", "bearish", "lawsuit", "probe", "warning",
-        "recall", "delay", "slump", "crash", "short", "puts", "investigation", "tariff",
+        "recall", "delay", "slump", "crash", "short", "puts", "investigation", "tariff", "하향", "급락", "리스크", "매도",
     )
     rumor_words = (
         "rumor", "rumour", "leak", "speculation", "reportedly", "chatter", "unconfirmed",
-        "whisper", "sources say", "buzz", "viral",
+        "whisper", "sources say", "buzz", "viral", "루머", "소문",
     )
     if any(w in low for w in rumor_words) and default == "sns":
         return "rumor"
@@ -157,7 +202,6 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
     except Exception:
         info = {}
 
-    # Fallback fast_info
     fast: dict[str, Any] = {}
     try:
         fi = ticker.fast_info
@@ -190,7 +234,6 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
         change = round(price - prev_close, 2)
         change_pct = round(((price - prev_close) / prev_close) * 100, 2)
 
-    # Mini chart history (1 month daily closes)
     sparkline: list[dict[str, Any]] = []
     try:
         hist = ticker.history(period="1mo", interval="1d")
@@ -198,12 +241,7 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
             for idx, row in hist.tail(22).iterrows():
                 c = _safe_float(row.get("Close"))
                 if c is not None:
-                    sparkline.append(
-                        {
-                            "date": idx.strftime("%m/%d"),
-                            "close": round(c, 2),
-                        }
-                    )
+                    sparkline.append({"date": idx.strftime("%m/%d"), "close": round(c, 2)})
             if price is None and sparkline:
                 price = sparkline[-1]["close"]
                 if len(sparkline) >= 2:
@@ -213,7 +251,6 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
     except Exception:
         pass
 
-    # Quote object
     company_name = (
         info.get("shortName")
         or info.get("longName")
@@ -244,7 +281,6 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
         "yahoo_url": f"https://finance.yahoo.com/quote/{symbol}/",
     }
 
-    # Yahoo Finance News
     yf_news: list[dict[str, Any]] = []
     try:
         raw_news = ticker.news or []
@@ -286,7 +322,6 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
     except Exception:
         pass
 
-    # Analyst Upgrades / Downgrades
     analyst_items: list[dict[str, Any]] = []
     try:
         ud = ticker.upgrades_downgrades
@@ -305,61 +340,18 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
                 if not firm:
                     continue
 
-                action_label_en = {
-                    "up": "Upgrades",
-                    "down": "Downgrades",
-                    "main": "Maintains",
-                    "reit": "Reiterates",
-                    "init": "Initiates",
-                }.get(action, "Updates")
-
-                title_parts = [f"{firm} {action_label_en} {symbol}"]
-                if to_grade:
-                    if from_grade and from_grade != to_grade:
-                        title_parts.append(f"from {from_grade} to {to_grade}")
-                    else:
-                        title_parts.append(f"at {to_grade}")
-                if curr_pt:
-                    if prior_pt and prior_pt != curr_pt:
-                        title_parts.append(f"(PT ${prior_pt:g} -> ${curr_pt:g})")
-                    else:
-                        title_parts.append(f"(PT ${curr_pt:g})")
-                title = " ".join(title_parts)
-
-                sentiment = "neutral"
-                if action == "up" or (curr_pt and prior_pt and curr_pt > prior_pt):
-                    sentiment = "bullish"
-                elif action == "down" or (curr_pt and prior_pt and curr_pt < prior_pt):
-                    sentiment = "bearish"
-                elif to_grade.lower() in ("buy", "strong buy", "overweight", "outperform"):
-                    sentiment = "bullish"
-                elif to_grade.lower() in ("sell", "underweight", "underperform"):
-                    sentiment = "bearish"
-
-                search_link = (
-                    f"https://news.google.com/search?q={quote_plus(f'{symbol} {firm} analyst rating')}"
-                    "&hl=en-US&gl=US&ceid=US:en"
-                )
                 analyst_items.append(
-                    {
-                        "id": _make_id("anl", f"{symbol}:{dt.date()}:{firm}:{to_grade}:{curr_pt}"),
-                        "category": "analyst",
-                        "source": firm,
-                        "source_badge": "애널리스트",
-                        "title": title,
-                        "snippet": "",
-                        "url": search_link,
-                        "analysis_url": f"https://finance.yahoo.com/quote/{symbol}/analysis/",
-                        "published_at": dt.isoformat(),
-                        "published_label": format_relative_kr(dt),
-                        "sentiment": sentiment,
-                        "firm": firm,
-                        "action": action,
-                        "from_grade": from_grade,
-                        "to_grade": to_grade,
-                        "price_target": curr_pt,
-                        "prior_price_target": prior_pt,
-                    }
+                    _build_analyst_item(
+                        symbol=symbol,
+                        dt=dt,
+                        firm=firm,
+                        action=action,
+                        from_grade=from_grade,
+                        to_grade=to_grade,
+                        curr_pt=curr_pt,
+                        prior_pt=prior_pt,
+                        prefix="anl",
+                    )
                 )
     except Exception:
         pass
@@ -371,17 +363,325 @@ def _fetch_yfinance_sync(symbol: str) -> dict[str, Any]:
     }
 
 
+def _build_analyst_item(
+    symbol: str,
+    dt: datetime,
+    firm: str,
+    action: str,
+    from_grade: str,
+    to_grade: str,
+    curr_pt: float | None,
+    prior_pt: float | None,
+    prefix: str = "anl",
+) -> dict[str, Any]:
+    action_norm = action.lower()
+    if "up" in action_norm:
+        action_norm = "up"
+    elif "down" in action_norm:
+        action_norm = "down"
+    elif "init" in action_norm:
+        action_norm = "init"
+    elif "reit" in action_norm:
+        action_norm = "reit"
+    elif "main" in action_norm:
+        action_norm = "main"
+
+    action_label_en = {
+        "up": "Upgrades",
+        "down": "Downgrades",
+        "main": "Maintains",
+        "reit": "Reiterates",
+        "init": "Initiates",
+    }.get(action_norm, "Updates")
+
+    title_parts = [f"{firm} {action_label_en} {symbol}"]
+    if to_grade:
+        if from_grade and from_grade != to_grade:
+            title_parts.append(f"from {from_grade} to {to_grade}")
+        else:
+            title_parts.append(f"at {to_grade}")
+    if curr_pt:
+        if prior_pt and prior_pt != curr_pt:
+            title_parts.append(f"(PT ${prior_pt:g} -> ${curr_pt:g})")
+        else:
+            title_parts.append(f"(PT ${curr_pt:g})")
+    title = " ".join(title_parts)
+
+    sentiment = "neutral"
+    if action_norm == "up" or (curr_pt and prior_pt and curr_pt > prior_pt):
+        sentiment = "bullish"
+    elif action_norm == "down" or (curr_pt and prior_pt and curr_pt < prior_pt):
+        sentiment = "bearish"
+    elif to_grade.lower() in ("buy", "strong buy", "overweight", "outperform"):
+        sentiment = "bullish"
+    elif to_grade.lower() in ("sell", "underweight", "underperform"):
+        sentiment = "bearish"
+
+    search_link = (
+        f"https://news.google.com/search?q={quote_plus(f'{symbol} {firm} analyst rating')}"
+        "&hl=en-US&gl=US&ceid=US:en"
+    )
+    return {
+        "id": _make_id(prefix, f"{symbol}:{dt.date()}:{firm}:{to_grade}:{curr_pt}"),
+        "category": "analyst",
+        "source": firm,
+        "source_badge": "애널리스트",
+        "title": title,
+        "snippet": "",
+        "url": search_link,
+        "analysis_url": f"https://finance.yahoo.com/quote/{symbol}/analysis/",
+        "published_at": dt.isoformat(),
+        "published_label": format_relative_kr(dt),
+        "sentiment": sentiment,
+        "firm": firm,
+        "action": action_norm,
+        "from_grade": from_grade,
+        "to_grade": to_grade,
+        "price_target": curr_pt,
+        "prior_price_target": prior_pt,
+    }
+
+
+async def _fetch_naver_stock(client: httpx.AsyncClient, symbol: str) -> dict[str, Any]:
+    """Cloud-proof free US stock quote, Korean name, and 1-month chart via Naver Stock API."""
+    # Try NASDAQ (.O), NYSE (.N), AMEX (.A)
+    reuters_code = ""
+    basic: dict[str, Any] = {}
+    for suffix in (".O", ".N", ".A", ""):
+        code = f"{symbol}{suffix}"
+        try:
+            resp = await client.get(f"https://api.stock.naver.com/stock/{quote_plus(code)}/basic", timeout=6.0)
+            if resp.status_code == 200:
+                data = resp.json()
+                if data and data.get("closePrice"):
+                    basic = data
+                    reuters_code = data.get("reutersCode") or code
+                    break
+        except Exception:
+            continue
+
+    if not basic:
+        return {}
+
+    price = _safe_float(basic.get("closePrice"))
+    change = _safe_float(basic.get("compareToPreviousClosePrice"))
+    change_pct = _safe_float(basic.get("fluctuationsRatio"))
+    # Naver compareCode: 4 or 5 means down (negative)
+    cmp_code = str((basic.get("compareToPreviousPrice") or {}).get("code") or "")
+    if cmp_code in ("4", "5"):
+        if change is not None and change > 0:
+            change = -change
+        if change_pct is not None and change_pct > 0:
+            change_pct = -change_pct
+
+    prev_close = round(price - change, 2) if (price is not None and change is not None) else None
+
+    sparkline: list[dict[str, Any]] = []
+    if reuters_code:
+        try:
+            end_dt = datetime.now(timezone.utc) + timedelta(days=1)
+            start_dt = end_dt - timedelta(days=40)
+            chart_url = (
+                f"https://api.stock.naver.com/chart/foreign/item/{quote_plus(reuters_code)}/day"
+                f"?startDateTime={start_dt.strftime('%Y%m%d')}0000&endDateTime={end_dt.strftime('%Y%m%d')}0000"
+            )
+            c_resp = await client.get(chart_url, timeout=6.0)
+            if c_resp.status_code == 200:
+                rows = c_resp.json()
+                if isinstance(rows, list):
+                    for row in rows[-22:]:
+                        c = _safe_float(row.get("closePrice"))
+                        ld = str(row.get("localDate") or "")
+                        if c is not None:
+                            date_lbl = f"{ld[4:6]}/{ld[6:8]}" if len(ld) == 8 else ld
+                            sparkline.append({"date": date_lbl, "close": round(c, 2)})
+        except Exception:
+            pass
+
+    return {
+        "price": round(price, 2) if price is not None else None,
+        "previous_close": prev_close,
+        "change": round(change, 2) if change is not None else None,
+        "change_pct": round(change_pct, 2) if change_pct is not None else None,
+        "kr_name": basic.get("stockName") or "",
+        "name": basic.get("stockNameEng") or "",
+        "sparkline": sparkline,
+    }
+
+
+async def _fetch_yahoo_chart_v8(client: httpx.AsyncClient, symbol: str) -> dict[str, Any]:
+    """Lightweight Yahoo v8 chart endpoint fallback for price, 52W range, and 1mo sparkline."""
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{quote_plus(symbol)}?range=1mo&interval=1d"
+        try:
+            resp = await client.get(url, timeout=6.0)
+            if resp.status_code != 200:
+                continue
+            res = ((resp.json().get("chart") or {}).get("result") or [None])[0]
+            if not res:
+                continue
+            meta = res.get("meta") or {}
+            ts = res.get("timestamp") or []
+            closes = (((res.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+            sparkline: list[dict[str, Any]] = []
+            for t, c in zip(ts, closes):
+                fc = _safe_float(c)
+                if fc is not None:
+                    dt = datetime.fromtimestamp(t, tz=timezone.utc)
+                    sparkline.append({"date": dt.strftime("%m/%d"), "close": round(fc, 2)})
+            price = _safe_float(meta.get("regularMarketPrice"))
+            prev_close = _safe_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+            if price is None and sparkline:
+                price = sparkline[-1]["close"]
+            if len(sparkline) >= 2 and (prev_close is None or prev_close == price):
+                prev_close = sparkline[-2]["close"]
+            change = round(price - prev_close, 2) if (price is not None and prev_close) else None
+            change_pct = round(((price - prev_close) / prev_close) * 100, 2) if (price is not None and prev_close) else None
+            return {
+                "price": round(price, 2) if price is not None else None,
+                "previous_close": round(prev_close, 2) if prev_close is not None else None,
+                "change": change,
+                "change_pct": change_pct,
+                "week52_high": _safe_float(meta.get("fiftyTwoWeekHigh")),
+                "week52_low": _safe_float(meta.get("fiftyTwoWeekLow")),
+                "sparkline": sparkline[-22:],
+            }
+        except Exception:
+            continue
+    return {}
+
+
+async def _fetch_finviz(client: httpx.AsyncClient, symbol: str) -> dict[str, Any]:
+    """Cloud-proof Finviz parser for price, market cap, Wall Street target price, consensus & analyst ratings."""
+    url = f"https://finviz.com/quote.ashx?t={quote_plus(symbol)}"
+    try:
+        resp = await client.get(url, timeout=8.0)
+        if resp.status_code != 200 or "snapshot-table2" not in resp.text:
+            return {}
+        soup = BeautifulSoup(resp.text, "html.parser")
+        kv: dict[str, str] = {}
+        tds = soup.select("table.snapshot-table2 td")
+        for i in range(0, len(tds) - 1, 2):
+            k = tds[i].get_text(strip=True)
+            v = tds[i + 1].get_text(strip=True)
+            if k:
+                kv[k] = v
+
+        price = _safe_float(kv.get("Price"))
+        prev_close = _safe_float(kv.get("Prev Close"))
+        change = round(price - prev_close, 2) if (price is not None and prev_close) else None
+        change_pct = round(((price - prev_close) / prev_close) * 100, 2) if (price is not None and prev_close) else None
+        target_mean = _safe_float(kv.get("Target Price"))
+        recom_score = _safe_float(kv.get("Recom"))
+        market_cap = _parse_market_cap_str(kv.get("Market Cap"))
+
+        # Parse 52W High/Low if present
+        w52_high = None
+        w52_low = None
+        w52_range = kv.get("52W Range") or ""
+        if "-" in w52_range:
+            parts = w52_range.split("-")
+            if len(parts) == 2:
+                w52_low = _safe_float(parts[0])
+                w52_high = _safe_float(parts[1])
+
+        # Sector from breadcrumb links
+        sector = ""
+        sec_links = soup.select("a.tab-link[href*='f=sec_']")
+        if sec_links:
+            sector = sec_links[0].get_text(strip=True)
+
+        # Parse recent analyst ratings table (tr.styled-row)
+        analyst_items: list[dict[str, Any]] = []
+        for tr in soup.select("tr.styled-row")[:10]:
+            cols = tr.select("td")
+            if len(cols) < 4:
+                continue
+            date_txt = cols[0].get_text(strip=True)
+            action_txt = cols[1].get_text(strip=True)
+            # Clean firm name (strip single-letter avatar span if present)
+            firm_td = cols[2]
+            firm_link = firm_td.find("a")
+            if firm_link:
+                firm = firm_link.get_text(strip=True)
+            else:
+                raw_firm = firm_td.get_text(strip=True)
+                # Strip duplicated leading initial from Finviz avatar badge (e.g. "SStoneX" -> "StoneX")
+                if len(raw_firm) >= 3 and raw_firm[0].isupper() and raw_firm[1].isupper() and raw_firm[0] == raw_firm[1]:
+                    firm = raw_firm[1:]
+                else:
+                    firm = raw_firm
+            grade_txt = cols[3].get_text(" ", strip=True)
+            pt_txt = cols[4].get_text(" ", strip=True) if len(cols) >= 5 else ""
+
+            if not firm or not date_txt:
+                continue
+
+            from_grade = ""
+            to_grade = grade_txt
+            if "→" in grade_txt:
+                gp = [g.strip() for g in grade_txt.split("→", 1)]
+                from_grade, to_grade = gp[0], gp[1]
+            elif "->" in grade_txt:
+                gp = [g.strip() for g in grade_txt.split("->", 1)]
+                from_grade, to_grade = gp[0], gp[1]
+
+            prior_pt = None
+            curr_pt = None
+            pt_nums = re.findall(r"\$?(\d+(?:\.\d+)?)", pt_txt)
+            if len(pt_nums) >= 2:
+                prior_pt = _safe_float(pt_nums[0])
+                curr_pt = _safe_float(pt_nums[1])
+            elif len(pt_nums) == 1:
+                curr_pt = _safe_float(pt_nums[0])
+            curr_pt = curr_pt if (curr_pt and curr_pt > 0) else None
+            prior_pt = prior_pt if (prior_pt and prior_pt > 0) else None
+
+            dt = _parse_datetime(date_txt)
+            analyst_items.append(
+                _build_analyst_item(
+                    symbol=symbol,
+                    dt=dt,
+                    firm=firm,
+                    action=action_txt,
+                    from_grade=from_grade,
+                    to_grade=to_grade,
+                    curr_pt=curr_pt,
+                    prior_pt=prior_pt,
+                    prefix="fv",
+                )
+            )
+
+        return {
+            "price": round(price, 2) if price is not None else None,
+            "previous_close": round(prev_close, 2) if prev_close is not None else None,
+            "change": change,
+            "change_pct": change_pct,
+            "market_cap": market_cap,
+            "target_mean": target_mean,
+            "recommendation_key": _recom_score_to_key(recom_score),
+            "week52_high": w52_high,
+            "week52_low": w52_low,
+            "sector": sector,
+            "analyst_items": analyst_items,
+        }
+    except Exception:
+        return {}
+
+
 async def _fetch_google_news_rss(
     client: httpx.AsyncClient,
     query: str,
     category: str,
     badge: str,
     limit: int = 8,
+    lang: str = "en",
 ) -> list[dict[str, Any]]:
-    url = (
-        f"https://news.google.com/rss/search?q={quote_plus(query)}"
-        "&hl=en-US&gl=US&ceid=US:en"
-    )
+    if lang == "ko":
+        url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=ko&gl=KR&ceid=KR:ko"
+    else:
+        url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-US&gl=US&ceid=US:en"
+
     try:
         resp = await client.get(url, timeout=8.0)
         if resp.status_code != 200:
@@ -405,7 +705,7 @@ async def _fetch_google_news_rss(
             dt = _parse_datetime(entry.get("published") or entry.get("updated"))
             items.append(
                 {
-                    "id": _make_id(f"gn_{category}", f"{title}:{source}"),
+                    "id": _make_id(f"gn_{lang}_{category}", f"{title}:{source}"),
                     "category": category,
                     "source": source,
                     "source_badge": badge,
@@ -427,10 +727,7 @@ async def _fetch_stocktwits(client: httpx.AsyncClient, symbol: str) -> list[dict
     try:
         resp = await client.get(
             url,
-            headers={
-                "User-Agent": USER_AGENT,
-                "Accept": "application/json",
-            },
+            headers={"User-Agent": USER_AGENT, "Accept": "application/json"},
             timeout=5.0,
         )
         if resp.status_code == 200:
@@ -474,7 +771,6 @@ async def _fetch_stocktwits(client: httpx.AsyncClient, symbol: str) -> list[dict
     except Exception:
         pass
 
-    # Reliable free fallback: Stocktwits retail-sentiment news articles via Google News RSS
     return await _fetch_google_news_rss(
         client,
         f'site:stocktwits.com/news-articles "{symbol}" when:14d',
@@ -484,16 +780,80 @@ async def _fetch_stocktwits(client: httpx.AsyncClient, symbol: str) -> list[dict
     )
 
 
+async def _get_apewisdom_map(client: httpx.AsyncClient) -> dict[str, dict[str, Any]]:
+    global _APEWISDOM_CACHE
+    now = time.time()
+    cached_at, mapping = _APEWISDOM_CACHE
+    if mapping and (now - cached_at) < APEWISDOM_TTL_SECONDS:
+        return mapping
+
+    result: dict[str, dict[str, Any]] = {}
+    try:
+        responses = await asyncio.gather(
+            client.get("https://apewisdom.io/api/v1.0/filter/all-stocks/page/1", timeout=6.0),
+            client.get("https://apewisdom.io/api/v1.0/filter/all-stocks/page/2", timeout=6.0),
+            return_exceptions=True,
+        )
+        for resp in responses:
+            if isinstance(resp, httpx.Response) and resp.status_code == 200:
+                for row in resp.json().get("results") or []:
+                    tk = (row.get("ticker") or "").upper()
+                    if tk and tk not in result:
+                        result[tk] = row
+        if result:
+            _APEWISDOM_CACHE = (now, result)
+    except Exception:
+        pass
+    return result
+
+
 async def _fetch_reddit(client: httpx.AsyncClient, symbol: str) -> list[dict[str, Any]]:
     items: list[dict[str, Any]] = []
-    # 1. Reliable free public Reddit search via PullPush API (query wallstreetbets & stocks in parallel)
+
+    # 1. Cloud-proof Reddit mention tracker via ApeWisdom (r/wallstreetbets, r/stocks, r/investing)
+    ape_map = await _get_apewisdom_map(client)
+    ape_row = ape_map.get(symbol)
+    if ape_row:
+        rank = ape_row.get("rank")
+        rank_24h = ape_row.get("rank_24h_ago")
+        mentions = ape_row.get("mentions") or 0
+        mentions_24h = ape_row.get("mentions_24h_ago") or 0
+        upvotes = ape_row.get("upvotes") or 0
+        rank_diff = (rank_24h - rank) if (rank and rank_24h) else 0
+        trend_txt = (
+            f"전일 대비 {rank_diff}계단 급상승" if rank_diff > 0
+            else f"전일 대비 {abs(rank_diff)}계단 하락" if rank_diff < 0
+            else "전일과 유사한 관심도 유지"
+        )
+        ko_title = f"Reddit 투자 커뮤니티 화제도 전체 {rank}위 · 24시간 언급 {mentions}회"
+        ko_summary = (
+            f"r/wallstreetbets·r/stocks 등 미국 주식 레딧 커뮤니티에서 최근 24시간 동안 "
+            f"{symbol}가 {mentions}회 언급(추천수 {upvotes:,})되며 인기 {rank}위({trend_txt})를 기록 중입니다."
+        )
+        sentiment = "bullish" if (mentions > mentions_24h and rank_diff >= 0) else "rumor"
+        items.append(
+            {
+                "id": _make_id("rdape", f"{symbol}:{rank}:{mentions}"),
+                "category": "sns",
+                "source": f"Reddit 트렌드 (👍{upvotes:,} · 💬{mentions})",
+                "source_badge": "Reddit",
+                "title": ko_title,
+                "snippet": ko_summary,
+                "url": f"https://www.reddit.com/search/?q={quote_plus(f'{symbol} stock')}&sort=new&t=week",
+                "published_at": datetime.now(timezone.utc).isoformat(),
+                "published_label": "실시간 집계",
+                "sentiment": sentiment,
+            }
+        )
+
+    # 2. Try PullPush Reddit submission search
     async def fetch_pullpush_sub(sub_name: str) -> list[dict[str, Any]]:
         url = (
             f"https://api.pullpush.io/reddit/search/submission/"
-            f"?q={quote_plus(symbol)}&subreddit={sub_name}&size=6&sort=desc&sort_type=created_utc"
+            f"?q={quote_plus(symbol)}&subreddit={sub_name}&size=4&sort=desc&sort_type=created_utc"
         )
         try:
-            resp = await client.get(url, headers={"User-Agent": USER_AGENT}, timeout=7.0)
+            resp = await client.get(url, headers={"User-Agent": USER_AGENT}, timeout=6.0)
             if resp.status_code == 200:
                 return resp.json().get("data") or []
         except Exception:
@@ -536,61 +896,29 @@ async def _fetch_reddit(client: httpx.AsyncClient, symbol: str) -> list[dict[str
                     "sentiment": _guess_sentiment(f"{title} {selftext}", "sns"),
                 }
             )
-        if items:
-            return items[:8]
     except Exception:
         pass
 
-    # 2. Fallback: direct public Reddit JSON
-    sub_query = f"https://www.reddit.com/r/stocks+wallstreetbets+investing+StockMarket/search.json?q={quote_plus(symbol)}&restrict_sr=1&sort=new&t=week&limit=10"
-    try:
-        resp = await client.get(
-            sub_query,
-            headers={"User-Agent": "python:us-stock-pulse:v1.0"},
-            timeout=6.0,
+    # 3. Cloud fallback: Google News RSS articles covering Reddit discussions of this stock
+    if len(items) < 2:
+        rd_news = await _fetch_google_news_rss(
+            client,
+            f'"{symbol}" (reddit OR wallstreetbets) stock when:30d',
+            category="sns",
+            badge="Reddit",
+            limit=4,
         )
-        if resp.status_code == 200:
-            children = (resp.json().get("data") or {}).get("children") or []
-            for child in children:
-                post = child.get("data") or {}
-                title = _clean_html(post.get("title") or "")
-                selftext = _clean_html(post.get("selftext") or "")
-                if not title:
-                    continue
-                sub = post.get("subreddit") or "stocks"
-                permalink = post.get("permalink") or ""
-                url = f"https://www.reddit.com{permalink}" if permalink else f"https://www.reddit.com/search/?q={quote_plus(symbol)}"
-                dt = _parse_datetime(post.get("created_utc"))
-                score = post.get("score") or 0
-                num_comments = post.get("num_comments") or 0
-                items.append(
-                    {
-                        "id": _make_id("rd", f"{symbol}:{post.get('id') or title}"),
-                        "category": "sns",
-                        "source": f"Reddit r/{sub} (👍{score} · 💬{num_comments})",
-                        "source_badge": "Reddit",
-                        "title": title,
-                        "snippet": selftext[:280],
-                        "url": url,
-                        "published_at": dt.isoformat(),
-                        "published_label": format_relative_kr(dt),
-                        "sentiment": _guess_sentiment(f"{title} {selftext}", "sns"),
-                    }
-                )
-            if items:
-                return items[:8]
-    except Exception:
-        pass
-    return items
+        items.extend(rd_news)
+
+    return items[:8]
 
 
 def _dedupe_items(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any]]:
     seen_titles: set[str] = set()
     result: list[dict[str, Any]] = []
-    # Sort newest first
     sorted_items = sorted(items, key=lambda x: x.get("published_at", ""), reverse=True)
     for item in sorted_items:
-        norm = re.sub(r"[^a-z0-9]", "", (item.get("title") or "").lower())[:48]
+        norm = re.sub(r"[^a-z0-9가-힣]", "", (item.get("title") or "").lower())[:42]
         if not norm or norm in seen_titles:
             continue
         seen_titles.add(norm)
@@ -611,62 +939,114 @@ async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> dict[s
         if now - cached_at < CACHE_TTL_SECONDS:
             return payload
 
+    kr_alias = _KR_NAME_BY_SYMBOL.get(sym, "")
+    kr_news_query = f'"{sym}" OR "{kr_alias}" 주가 when:7d' if kr_alias else f'"{sym}" 미국주식 when:14d'
+
     async with httpx.AsyncClient(
         headers={"User-Agent": USER_AGENT},
         follow_redirects=True,
     ) as client:
         yf_task = asyncio.to_thread(_fetch_yfinance_sync, sym)
+        naver_task = _fetch_naver_stock(client, sym)
+        yf_chart_task = _fetch_yahoo_chart_v8(client, sym)
+        finviz_task = _fetch_finviz(client, sym)
         news_rss_task = _fetch_google_news_rss(
-            client,
-            f"{sym} stock when:7d",
-            category="news",
-            badge="최신 뉴스",
-            limit=8,
+            client, f"{sym} stock when:7d", category="news", badge="최신 뉴스", limit=6, lang="en"
+        )
+        kr_news_rss_task = _fetch_google_news_rss(
+            client, kr_news_query, category="news", badge="국내 보도", limit=5, lang="ko"
         )
         sns_rumor_rss_task = _fetch_google_news_rss(
             client,
             f'"{sym}" (rumor OR leak OR speculation OR reddit OR twitter OR "X.com" OR "social media" OR buzz) -ETF when:14d',
             category="sns",
             badge="X·SNS 루머",
-            limit=6,
+            limit=5,
+            lang="en",
         )
         analyst_rss_task = _fetch_google_news_rss(
             client,
             f'"{sym}" (analyst OR upgrade OR downgrade OR "price target" OR overweight OR outperform) when:14d',
             category="analyst",
             badge="애널리스트 뉴스",
-            limit=6,
+            limit=5,
+            lang="en",
         )
         stocktwits_task = _fetch_stocktwits(client, sym)
         reddit_task = _fetch_reddit(client, sym)
 
-        yf_data, news_rss, sns_rumor_rss, analyst_rss, st_items, rd_items = await asyncio.gather(
+        (
+            yf_data,
+            naver_data,
+            yf_chart,
+            finviz_data,
+            news_rss,
+            kr_news_rss,
+            sns_rumor_rss,
+            analyst_rss,
+            st_items,
+            rd_items,
+        ) = await asyncio.gather(
             yf_task,
+            naver_task,
+            yf_chart_task,
+            finviz_task,
             news_rss_task,
+            kr_news_rss_task,
             sns_rumor_rss_task,
             analyst_rss_task,
             stocktwits_task,
             reddit_task,
-            return_exceptions=False,
         )
 
-    news_items = _dedupe_items(yf_data["yf_news"] + news_rss, limit=10)
-    sns_items = _dedupe_items(st_items + rd_items + sns_rumor_rss, limit=12)
-    # Keep structured analyst rating changes first, then analyst news articles
-    analyst_structured = yf_data["analyst_items"][:8]
+    # Merge quote cleanly: Yahoo Finance -> Naver Foreign Stock -> Finviz -> Yahoo Chart v8
+    quote = dict(yf_data["quote"])
+    for fallback in (naver_data, finviz_data, yf_chart):
+        if not fallback:
+            continue
+        if quote.get("price") is None and fallback.get("price") is not None:
+            quote["price"] = fallback["price"]
+            quote["previous_close"] = fallback.get("previous_close")
+            quote["change"] = fallback.get("change")
+            quote["change_pct"] = fallback.get("change_pct")
+        if not quote.get("sparkline") and fallback.get("sparkline"):
+            quote["sparkline"] = fallback["sparkline"]
+        if not quote.get("kr_name") and fallback.get("kr_name"):
+            quote["kr_name"] = fallback["kr_name"]
+        if (not quote.get("name") or quote.get("name") == sym) and fallback.get("name"):
+            quote["name"] = fallback["name"]
+        if quote.get("market_cap") is None and fallback.get("market_cap") is not None:
+            quote["market_cap"] = fallback["market_cap"]
+        if quote.get("target_mean") is None and fallback.get("target_mean") is not None:
+            quote["target_mean"] = fallback["target_mean"]
+        if not quote.get("recommendation_key") and fallback.get("recommendation_key"):
+            quote["recommendation_key"] = fallback["recommendation_key"]
+        if quote.get("week52_high") is None and fallback.get("week52_high") is not None:
+            quote["week52_high"] = fallback["week52_high"]
+        if quote.get("week52_low") is None and fallback.get("week52_low") is not None:
+            quote["week52_low"] = fallback["week52_low"]
+        if not quote.get("sector") and fallback.get("sector"):
+            quote["sector"] = fallback["sector"]
+
+    # Merge news (mix native Korean + US financial news)
+    news_items = _dedupe_items(kr_news_rss[:4] + yf_data["yf_news"] + news_rss, limit=10)
+    sns_items = _dedupe_items(rd_items + st_items + sns_rumor_rss, limit=12)
+
+    # Merge structured analyst ratings (Yahoo + Finviz fallback!) then analyst news
+    analyst_structured = yf_data["analyst_items"] or (finviz_data.get("analyst_items") or [])
     analyst_news = _dedupe_items(analyst_rss, limit=5)
-    analyst_items = analyst_structured + analyst_news
+    analyst_items = analyst_structured[:8] + analyst_news
 
     payload = {
         "symbol": sym,
         "fetched_at": datetime.now(timezone.utc).isoformat(),
-        "quote": yf_data["quote"],
+        "quote": quote,
         "news": news_items,
         "sns": sns_items,
         "analyst": analyst_items,
         "sources_status": {
-            "yahoo_finance": bool(yf_data["quote"].get("price") or yf_data["yf_news"]),
-            "google_news": bool(news_rss or sns_rumor_rss or analyst_rss),
+            "yahoo_finance": bool(quote.get("price") is not None),
+            "google_news": bool(news_rss or kr_news_rss or sns_rumor_rss or analyst_rss),
             "stocktwits": bool(st_items),
             "reddit": bool(rd_items),
         },
@@ -707,7 +1087,6 @@ async def search_stocks(query: str) -> list[dict[str, str]]:
             )
             seen.add(s["symbol"])
 
-    # Also query Yahoo Finance live autocomplete for English queries
     if re.search(r"[A-Za-z0-9]", q):
         try:
             async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=5.0) as client:
@@ -722,7 +1101,6 @@ async def search_stocks(query: str) -> list[dict[str, str]]:
                             continue
                         if qtype not in ("EQUITY", "ETF"):
                             continue
-                        # Skip non-US symbols with foreign exchange suffixes like .KS, .T, .L
                         if "." in sym and not sym.endswith((".A", ".B")):
                             continue
                         local_matches.append(

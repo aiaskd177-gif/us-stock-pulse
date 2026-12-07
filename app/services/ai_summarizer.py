@@ -93,56 +93,131 @@ def format_analyst_item_kr(item: dict[str, Any]) -> tuple[str, str]:
 
 _TRANSLATE_CACHE: dict[str, str] = {}
 
+_TRANS_HEADERS = {
+    "User-Agent": (
+        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+    )
+}
 
-async def _translate_free_google(client: httpx.AsyncClient, text: str) -> str:
+
+def _is_mostly_korean(text: str) -> bool:
+    if not text:
+        return True
+    return len(re.findall(r"[가-힣]", text)) > len(text) * 0.2
+
+
+async def _translate_single(client: httpx.AsyncClient, text: str) -> str:
     clean = (text or "").strip()
-    if not clean:
-        return ""
-    # Skip if already mostly Korean
-    if len(re.findall(r"[가-힣]", clean)) > len(clean) * 0.25:
+    if not clean or _is_mostly_korean(clean):
         return clean
 
     key = clean[:350]
     if key in _TRANSLATE_CACHE:
         return _TRANSLATE_CACHE[key]
 
-    headers = {
-        "User-Agent": (
-            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
-            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-        )
-    }
-
-    # 1. Primary free zero-key translator: MyMemory API
+    # 1. clients5 dict-chrome-ex (cloud-friendly, crisp Korean)
     try:
-        mm_url = f"https://api.mymemory.translated.net/get?q={quote(key)}&langpair=en|ko"
-        resp = await client.get(mm_url, headers=headers, timeout=6.0)
+        url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=en&tl=ko&q={quote(key)}"
+        resp = await client.get(url, headers=_TRANS_HEADERS, timeout=6.0)
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, list) and data:
+                first = data[0]
+                translated = (first[0] if isinstance(first, list) else str(first)).strip()
+                if translated and _is_mostly_korean(translated):
+                    _TRANSLATE_CACHE[key] = translated
+                    return translated
+    except Exception:
+        pass
+
+    # 2. MyMemory with email param (higher quota)
+    try:
+        mm_url = f"https://api.mymemory.translated.net/get?q={quote(key)}&langpair=en|ko&de=usstockpulse.app@gmail.com"
+        resp = await client.get(mm_url, headers=_TRANS_HEADERS, timeout=6.0)
         if resp.status_code == 200:
             data = resp.json()
             translated = ((data.get("responseData") or {}).get("translatedText") or "").strip()
-            if translated and "MYMEMORY WARNING" not in translated.upper() and translated.lower() != key.lower():
+            if translated and "MYMEMORY WARNING" not in translated.upper() and _is_mostly_korean(translated):
                 _TRANSLATE_CACHE[key] = translated
                 return translated
     except Exception:
         pass
 
-    # 2. Secondary fallback: Google Translate public endpoint
+    # 3. Google Translate gtx fallback
     try:
-        url = (
-            "https://translate.googleapis.com/translate_a/single"
-            f"?client=gtx&sl=auto&tl=ko&dt=t&q={quote(key)}"
-        )
-        resp = await client.get(url, headers=headers, timeout=6.0)
+        url = f"https://translate.googleapis.com/translate_a/single?client=gtx&sl=auto&tl=ko&dt=t&q={quote(key)}"
+        resp = await client.get(url, headers=_TRANS_HEADERS, timeout=6.0)
         if resp.status_code == 200:
             data = resp.json()
             if isinstance(data, list) and data and isinstance(data[0], list):
                 translated = "".join(seg[0] for seg in data[0] if isinstance(seg, list) and seg and seg[0]).strip()
-                if translated:
+                if translated and _is_mostly_korean(translated):
                     _TRANSLATE_CACHE[key] = translated
                     return translated
     except Exception:
         pass
     return clean
+
+
+async def _batch_translate_to_ko(client: httpx.AsyncClient, texts: list[str]) -> dict[str, str]:
+    """Translate many English strings in very few HTTP calls so shared cloud IPs don't hit rate limits."""
+    result: dict[str, str] = {}
+    pending: list[str] = []
+    seen: set[str] = set()
+    for raw in texts:
+        clean = (raw or "").strip()[:350]
+        if not clean:
+            continue
+        if _is_mostly_korean(clean):
+            result[clean] = clean
+            continue
+        if clean in _TRANSLATE_CACHE:
+            result[clean] = _TRANSLATE_CACHE[clean]
+            continue
+        if clean not in seen:
+            seen.add(clean)
+            pending.append(clean)
+
+    # Batch up to 8 texts per request using clients5 multi-q support
+    for i in range(0, len(pending), 8):
+        chunk = pending[i : i + 8]
+        try:
+            params = [("client", "dict-chrome-ex"), ("sl", "en"), ("tl", "ko")] + [("q", t) for t in chunk]
+            resp = await client.get(
+                "https://clients5.google.com/translate_a/t",
+                params=params,
+                headers=_TRANS_HEADERS,
+                timeout=8.0,
+            )
+            if resp.status_code == 200:
+                data = resp.json()
+                if isinstance(data, list) and len(data) == len(chunk):
+                    for src_t, tr_item in zip(chunk, data):
+                        tr_txt = (tr_item[0] if isinstance(tr_item, list) else str(tr_item)).strip()
+                        if tr_txt and _is_mostly_korean(tr_txt):
+                            _TRANSLATE_CACHE[src_t] = tr_txt
+                            result[src_t] = tr_txt
+        except Exception:
+            pass
+
+    # Fallback individually for any remaining untranslated strings
+    still_missing = [t for t in pending if t not in result]
+    if still_missing:
+        sem = asyncio.Semaphore(4)
+
+        async def run_one(t: str) -> tuple[str, str]:
+            async with sem:
+                return t, await _translate_single(client, t)
+
+        for src_t, tr_t in await asyncio.gather(*(run_one(t) for t in still_missing)):
+            result[src_t] = tr_t
+
+    return result
+
+
+async def _translate_free_google(client: httpx.AsyncClient, text: str) -> str:
+    return await _translate_single(client, text)
 
 
 async def _summarize_with_gemini(
@@ -235,25 +310,42 @@ async def _summarize_free_fallback(bundle: dict[str, Any]) -> dict[str, Any]:
     sns = bundle["sns"]
     analyst = bundle["analyst"]
 
-    sem = asyncio.Semaphore(6)
+    all_items = news + sns + analyst
 
-    async def translate_item(client: httpx.AsyncClient, item: dict[str, Any]) -> tuple[str, dict[str, str]]:
-        # Structured analyst rating gets crisp native Korean formatting
+    # Collect all non-analyst texts for fast batched Korean translation
+    texts_to_translate: list[str] = []
+    for item in all_items:
+        if item.get("category") == "analyst" and item.get("firm"):
+            continue
+        title = (item.get("title") or "").strip()
+        snippet = (item.get("snippet") or "").strip()
+        if title:
+            texts_to_translate.append(title[:350])
+        if snippet and snippet.lower()[:35] != title.lower()[:35]:
+            texts_to_translate.append(snippet[:240])
+
+    async with httpx.AsyncClient() as client:
+        tr_map = await _batch_translate_to_ko(client, texts_to_translate)
+
+    item_map: dict[str, dict[str, str]] = {}
+    for item in all_items:
         if item.get("category") == "analyst" and item.get("firm"):
             ko_title, ko_summary = format_analyst_item_kr(item)
-            return item["id"], {
+            item_map[item["id"]] = {
                 "ko_title": ko_title,
                 "ko_summary": ko_summary,
                 "sentiment": item.get("sentiment") or "neutral",
             }
+            continue
 
-        async with sem:
-            ko_title = await _translate_free_google(client, item.get("title") or "")
-            snippet = (item.get("snippet") or "").strip()
-            if snippet and snippet.lower()[:35] != (item.get("title") or "").lower()[:35]:
-                ko_snippet = await _translate_free_google(client, snippet[:240])
-            else:
-                ko_snippet = ""
+        raw_title = (item.get("title") or "").strip()
+        raw_snippet = (item.get("snippet") or "").strip()
+        ko_title = tr_map.get(raw_title[:350], raw_title)
+        ko_snippet = (
+            tr_map.get(raw_snippet[:240], raw_snippet)
+            if raw_snippet and raw_snippet.lower()[:35] != raw_title.lower()[:35]
+            else ""
+        )
 
         if item.get("category") == "sns":
             if ko_snippet and ko_snippet != ko_title:
@@ -261,19 +353,17 @@ async def _summarize_free_fallback(bundle: dict[str, Any]) -> dict[str, Any]:
             else:
                 ko_summary = f"[커뮤니티/SNS 반응] {ko_title} (원문에서 투자자 댓글과 맥락을 확인하세요.)"
         else:
-            ko_summary = ko_snippet if ko_snippet else f"{ko_title}에 관한 최신 보도입니다. 자세한 내용은 아래 원문에서 확인할 수 있습니다."
+            ko_summary = (
+                ko_snippet
+                if ko_snippet
+                else f"{ko_title}에 관한 최신 보도입니다. 자세한 내용은 아래 원문에서 확인할 수 있습니다."
+            )
 
-        return item["id"], {
-            "ko_title": ko_title or item.get("title") or "",
+        item_map[item["id"]] = {
+            "ko_title": ko_title or raw_title,
             "ko_summary": ko_summary,
             "sentiment": item.get("sentiment") or "neutral",
         }
-
-    all_items = news + sns + analyst
-    async with httpx.AsyncClient() as client:
-        results = await asyncio.gather(*(translate_item(client, it) for it in all_items))
-
-    item_map = dict(results)
 
     # Compose clean Korean executive briefing from live metrics & translated top items
     price = quote.get("price")
