@@ -166,8 +166,14 @@ def _polish_korean_finance(text: str) -> str:
         return ""
     s = text.strip()
     replacements = [
+        ("가격 목표를", "목표주가를"),
+        ("가격 목표을", "목표주가를"),
         ("가격 목표", "목표주가"),
+        ("목표 가격을", "목표주가를"),
         ("목표 가격", "목표주가"),
+        ("목표주가을", "목표주가를"),
+        ("목표주가은", "목표주가는"),
+        ("목표주가이", "목표주가가"),
         ("충전할 시간", "매수할 타이밍"),
         ("적재할 시간", "매수할 타이밍"),
         ("공유가 ", "주가가 "),
@@ -481,6 +487,183 @@ async def _summarize_free_fallback(bundle: dict[str, Any]) -> dict[str, Any]:
         "key_points": [kp_news, kp_sns, kp_analyst],
         "items": item_map,
     }
+
+
+_OVERVIEW_BRIEF_CACHE: dict[str, dict[str, Any]] = {}
+
+
+async def _summarize_single_issue_gemini(
+    api_key: str,
+    symbol: str,
+    quote: dict[str, Any],
+    candidates: list[dict[str, Any]],
+) -> dict[str, Any] | None:
+    compact = [
+        {
+            "idx": i,
+            "source": c.get("source"),
+            "title": (c.get("title") or "")[:200],
+            "snippet": (c.get("snippet") or "")[:280],
+        }
+        for i, c in enumerate(candidates[:4])
+    ]
+    prompt = f"""당신은 미국 주식 전문 한국어 애널리스트입니다.
+종목: {symbol} ({quote.get('kr_name') or quote.get('name', symbol)})
+아래 후보 기사 중 이 회사와 '가장 직접적으로 관련이 크고 중요한 이슈 1개'만 고른 뒤, 핵심만 1~2문장 한국어로 명확하게 요약하세요.
+반드시 아래 JSON으로만 응답하세요:
+{{"best_idx": 0, "overall_sentiment": "bullish" | "bearish" | "neutral", "issue_title": "자연스러운 한국어 이슈 제목", "issue_summary": "회사에 미치는 영향과 핵심 수치를 담은 1~2문장 한국어 요약"}}
+
+후보 기사:
+{json.dumps(compact, ensure_ascii=False)}"""
+
+    async with httpx.AsyncClient(timeout=15.0) as client:
+        for model in ("gemini-2.5-flash", "gemini-2.0-flash"):
+            endpoint = (
+                f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                f"?key={api_key.strip()}"
+            )
+            body = {
+                "contents": [{"parts": [{"text": prompt}]}],
+                "generationConfig": {"temperature": 0.2, "responseMimeType": "application/json"},
+            }
+            try:
+                resp = await client.post(endpoint, json=body)
+                if resp.status_code != 200:
+                    continue
+                txt = (
+                    resp.json()
+                    .get("candidates", [{}])[0]
+                    .get("content", {})
+                    .get("parts", [{}])[0]
+                    .get("text", "")
+                ).strip()
+                if txt.startswith("```"):
+                    txt = re.sub(r"^```(?:json)?\s*|\s*```$", "", txt, flags=re.S).strip()
+                parsed = json.loads(txt)
+                if isinstance(parsed, dict) and parsed.get("issue_summary"):
+                    parsed["_model"] = model
+                    return parsed
+            except Exception:
+                continue
+    return None
+
+
+async def enrich_overview_with_focused_briefing(
+    overview: dict[str, Any],
+    gemini_api_key: str = "",
+) -> dict[str, Any]:
+    """Build crisp focused briefing: current price, % change, consensus, TP, and ONLY the #1 biggest company issue."""
+    mode_tag = "gemini" if gemini_api_key.strip() else "free"
+    cache_key = f"ov:{overview['symbol']}:{overview['fetched_at']}:{mode_tag}"
+    if cache_key in _OVERVIEW_BRIEF_CACHE:
+        return _OVERVIEW_BRIEF_CACHE[cache_key]
+
+    quote = overview["quote"]
+    symbol = overview["symbol"]
+    candidates = overview.get("top_candidates") or []
+
+    price = quote.get("price")
+    change_pct = quote.get("change_pct")
+    target_mean = quote.get("target_mean")
+    rec_kr = RECOMMENDATION_KR_MAP.get((quote.get("recommendation_key") or "").lower(), "집계 중")
+
+    # 1. Price & % change line
+    if price is not None and change_pct is not None:
+        move = "상승" if change_pct > 0 else "하락" if change_pct < 0 else "보합"
+        sign = "+" if change_pct > 0 else ""
+        price_line = f"${price:,.2f} (전일 대비 {sign}{change_pct:.2f}% {move})"
+    elif price is not None:
+        price_line = f"${price:,.2f}"
+    else:
+        price_line = "시세 확인 중"
+
+    ext = quote.get("extended")
+    if isinstance(ext, dict) and ext.get("price") is not None and ext.get("status") == "OPEN":
+        ext_lbl = "프리마켓" if "PRE" in (ext.get("session") or "") else "애프터마켓"
+        ext_pct = ext.get("change_pct")
+        ext_pct_str = f" ({ext_pct:+.2f}%)" if ext_pct is not None else ""
+        price_line += f" · {ext_lbl} ${ext['price']:,.2f}{ext_pct_str}"
+
+    # 2. Consensus & TP line
+    if target_mean is not None and price:
+        upside = ((target_mean - price) / price) * 100
+        up_str = f"{upside:+.1f}%"
+        consensus_line = f"컨센서스 {rec_kr} · 평균 TP ${target_mean:,.2f} (현재가 대비 {up_str})"
+    elif target_mean is not None:
+        consensus_line = f"컨센서스 {rec_kr} · 평균 TP ${target_mean:,.2f}"
+    else:
+        consensus_line = f"컨센서스 {rec_kr} · TP 집계 없음"
+
+    # 3. Single biggest company-related issue
+    ai_mode = "무료 자동 번역·요약"
+    using_gemini = False
+    best_item = candidates[0] if candidates else None
+    issue_title = ""
+    issue_summary = ""
+    overall_sent = "neutral"
+
+    if gemini_api_key.strip() and candidates:
+        gem = await _summarize_single_issue_gemini(gemini_api_key, symbol, quote, candidates)
+        if gem:
+            idx = gem.get("best_idx", 0)
+            if isinstance(idx, int) and 0 <= idx < len(candidates):
+                best_item = candidates[idx]
+            issue_title = _polish_korean_finance(gem.get("issue_title") or "")
+            issue_summary = _polish_korean_finance(gem.get("issue_summary") or "")
+            overall_sent = gem.get("overall_sentiment") or "neutral"
+            ai_mode = f"Gemini AI 요약 ({gem.get('_model', 'gemini-flash')})"
+            using_gemini = True
+
+    if not issue_summary and best_item:
+        raw_t = _clean_clip(best_item.get("title") or "", 300)
+        raw_s = _clean_clip(best_item.get("snippet") or "", 280)
+        to_tr = [t for t in (raw_t, raw_s) if t and not _is_mostly_korean(t)]
+        tr_map: dict[str, str] = {}
+        if to_tr:
+            async with httpx.AsyncClient() as client:
+                tr_map = await _batch_translate_to_ko(client, to_tr)
+        issue_title = _polish_korean_finance(tr_map.get(raw_t, raw_t))
+        ko_snip = _polish_korean_finance(tr_map.get(raw_s, raw_s)) if raw_s else ""
+        # Keep only first 2 crisp sentences for clean 1-issue summary
+        if ko_snip:
+            sents = re.split(r"(?<=[.!?다])\s+", ko_snip)
+            issue_summary = " ".join(sents[:2]).strip()[:220]
+        else:
+            issue_summary = issue_title
+        if change_pct is not None and change_pct >= 1.5:
+            overall_sent = "bullish"
+        elif change_pct is not None and change_pct <= -1.5:
+            overall_sent = "bearish"
+        else:
+            overall_sent = best_item.get("sentiment") or "neutral"
+
+    if not issue_summary:
+        issue_title = "최근 주요 이슈 없음"
+        issue_summary = f"{symbol}와 직접 관련된 최신 주요 이슈가 아직 집계되지 않았습니다."
+
+    result = {
+        "symbol": symbol,
+        "fetched_at": overview["fetched_at"],
+        "quote": quote,
+        "sources_status": overview["sources_status"],
+        "ai_mode": ai_mode,
+        "using_gemini": using_gemini,
+        "ai_briefing": {
+            "overall_sentiment": overall_sent,
+            "price_line": price_line,
+            "consensus_line": consensus_line,
+            "top_issue": {
+                "title": issue_title,
+                "original_title": (best_item.get("title") or "") if best_item else "",
+                "summary": issue_summary,
+                "source": (best_item.get("source") or "") if best_item else "",
+                "published_label": (best_item.get("published_label") or "") if best_item else "",
+                "url": (best_item.get("url") or "") if best_item else "",
+            },
+        },
+    }
+    _OVERVIEW_BRIEF_CACHE[cache_key] = result
+    return result
 
 
 async def enrich_bundle_with_korean_ai(

@@ -154,7 +154,7 @@
         </div>
       </section>
 
-      <!-- AI Korean Executive Briefing -->
+      <!-- AI Korean Executive Briefing (Focused: Price, % Change, Consensus, TP, #1 Core Issue) -->
       <section id="briefingCard" class="briefing-card hidden">
         <div class="briefing-header">
           <div class="briefing-title-group">
@@ -167,29 +167,67 @@
             <button type="button" id="upgradeAiHintBtn" class="link-btn">Gemini 무료 키 연결</button>
           </div>
         </div>
-        <p id="briefingSummary" class="briefing-summary"></p>
-        <ul id="briefingPoints" class="briefing-points"></ul>
+
+        <div class="briefing-kpi-grid">
+          <div class="briefing-kpi-item">
+            <span class="kpi-label">현재 주가 · 등락</span>
+            <strong id="briefingPriceLine" class="kpi-value">-</strong>
+          </div>
+          <div class="briefing-kpi-item">
+            <span class="kpi-label">월가 컨센서스 · TP</span>
+            <strong id="briefingConsensusLine" class="kpi-value">-</strong>
+          </div>
+        </div>
+
+        <div id="briefingTopIssueBox" class="top-issue-box" role="button" tabindex="0" title="클릭해서 한글 번역 기사 읽기">
+          <div class="top-issue-meta">
+            <span class="top-issue-badge">🔥 가장 관련 큰 핵심 이슈</span>
+            <span id="topIssueSource" class="muted small"></span>
+            <span id="topIssueTime" class="muted small ml-auto"></span>
+          </div>
+          <h3 id="topIssueTitle" class="top-issue-title"></h3>
+          <p id="topIssueSummary" class="top-issue-summary"></p>
+          <div class="top-issue-cta">📖 클릭해서 한글 번역 기사 읽기 →</div>
+        </div>
       </section>
 
       <!-- Category Filter Tabs -->
       <nav id="feedTabs" class="feed-tabs hidden" aria-label="정보 카테고리">
         <button type="button" class="tab-btn active" data-tab="all">
-          전체 <span id="countAll" class="tab-count">0</span>
+          전체 <span id="countAll" class="tab-count">-</span>
         </button>
         <button type="button" class="tab-btn" data-tab="news">
-          📰 최신 뉴스 <span id="countNews" class="tab-count">0</span>
+          📰 최신 뉴스 <span id="countNews" class="tab-count">-</span>
         </button>
         <button type="button" class="tab-btn" data-tab="sns">
-          💬 X·SNS 루머 <span id="countSns" class="tab-count">0</span>
+          💬 X·SNS 루머 <span id="countSns" class="tab-count">-</span>
         </button>
         <button type="button" class="tab-btn" data-tab="analyst">
-          📊 애널리스트 평가 <span id="countAnalyst" class="tab-count">0</span>
+          📊 애널리스트 평가 <span id="countAnalyst" class="tab-count">-</span>
         </button>
       </nav>
 
+      <!-- Lazy-load trigger sentinel (loads feed when user scrolls down or clicks a tab) -->
+      <div id="feedLazyBox" class="feed-lazy-box hidden">
+        <div id="feedLazyPrompt" class="feed-lazy-inner">
+          <div class="lazy-text">
+            <strong>↓ 아래로 스크롤하면 최신 뉴스 · X·SNS 루머 · 애널리스트 평가를 불러옵니다</strong>
+            <p class="muted small">초기 로딩 속도를 빠르게 유지하기 위해 필요할 때만 불러옵니다.</p>
+          </div>
+          <button type="button" id="loadFeedNowBtn" class="btn btn-outline btn-sm">지금 불러오기</button>
+        </div>
+        <div id="feedLazyLoading" class="feed-lazy-inner hidden">
+          <div class="spinner"></div>
+          <div>
+            <strong>최신 뉴스 · X·SNS 루머 · 애널리스트 평가를 불러오는 중...</strong>
+            <p class="muted small">한국어 요약과 원문 링크를 정리하고 있습니다.</p>
+          </div>
+        </div>
+      </div>
+
       <!-- SNS Rumor Caution Notice (shown on SNS tab) -->
       <div id="snsNotice" class="info-banner hidden">
-        ℹ️ <strong>X·SNS 루머 안내:</strong> 무료 소스(Reddit, Stocktwits, SNS 루머 보도)를 모아 한국어로 요약합니다. 커뮤니티 루머는 미확인 의견이 포함될 수 있으니 반드시 하단 <strong>원문 보기</strong>로 맥락을 확인하세요.
+        ℹ️ <strong>X·SNS 루머 안내:</strong> 무료 소스(Reddit, Stocktwits, SNS 루머 보도)를 모아 한국어로 요약합니다. 커뮤니티 루머는 미확인 의견이 포함될 수 있으니 카드를 눌러 본문을 확인하세요.
       </div>
 
       <!-- Feed Grid -->
@@ -399,6 +437,40 @@
           <code id="mobileUrlText">http://localhost:8000</code>
           <button type="button" id="copyMobileUrlBtn" class="btn btn-outline btn-sm">복사</button>
         </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Korean Article Reader Modal -->
+  <div id="articleModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="articleModalTitle">
+    <div class="modal-card article-modal-card">
+      <button type="button" id="closeArticleModalBtn" class="modal-close" aria-label="닫기">✕</button>
+      <div class="article-modal-meta">
+        <span id="articleModalBadge" class="cat-badge news">📰 뉴스</span>
+        <span id="articleModalSource" class="muted small"></span>
+        <span id="articleModalTime" class="muted small"></span>
+      </div>
+      <h2 id="articleModalTitle" class="article-modal-title">기사를 불러오는 중...</h2>
+      <div id="articleModalOrigTitle" class="article-orig-sub hidden"></div>
+
+      <div id="articleModalLoading" class="article-loading hidden">
+        <div class="spinner"></div>
+        <span>기사 본문을 가져와 한국어로 번역하고 있습니다...</span>
+      </div>
+
+      <div id="articleModalBody" class="article-modal-body"></div>
+
+      <div id="articlePartialNotice" class="article-partial-notice hidden">
+        ℹ️ 일부 해외 유료·보안 언론사는 요약문만 제공될 수 있습니다. 아래 <strong>구글 웹번역으로 전체 보기</strong>를 누르면 페이지 전체를 한글로 읽으실 수 있습니다.
+      </div>
+
+      <div class="article-modal-footer">
+        <a id="articleGoogleTranslateLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-primary btn-sm">
+          🌐 구글 웹번역으로 전체 보기 ↗
+        </a>
+        <a id="articleOriginalLink" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-outline btn-sm">
+          원문 보기 ↗
+        </a>
       </div>
     </div>
   </div>

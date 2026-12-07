@@ -1417,6 +1417,190 @@ def _dedupe_items(items: list[dict[str, Any]], limit: int) -> list[dict[str, Any
     return result
 
 
+_OVERVIEW_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+_GENERIC_MACRO_WORDS = ("유럽 증시", "인도 루피", "주간증시전망", "뉴욕증시", "아시아 증시", "코스피", "코스닥", "환율")
+
+
+def _pick_company_focused_candidates(
+    items: list[dict[str, Any]],
+    symbol: str,
+    kr_name: str,
+    en_name: str,
+) -> list[dict[str, Any]]:
+    """Rank articles strictly by how directly they are about THIS company."""
+    en_first = ""
+    for tok in re.split(r"[\s,.\-]+", en_name or ""):
+        if len(tok) >= 3 and tok.lower() not in ("the", "inc", "corp", "corporation", "company", "holdings", "group"):
+            en_first = tok.lower()
+            break
+    sym_low = symbol.lower()
+    kr_low = (kr_name or "").strip().lower()
+    # Common Korean CEO / brand aliases for mega-caps
+    extra_aliases = {
+        "NVDA": ["엔비디아", "젠슨 황", "nvidia"],
+        "TSLA": ["테슬라", "일론 머스크", "머스크", "tesla"],
+        "AAPL": ["애플", "아이폰", "팀 쿡", "apple"],
+        "MSFT": ["마이크로소프트", "마소", "microsoft"],
+        "AMZN": ["아마존", "aws", "amazon"],
+        "GOOGL": ["구글", "알파벳", "제미나이", "alphabet", "google"],
+        "META": ["메타", "저커버그", "meta"],
+        "KO": ["코카콜라", "coca-cola", "coca cola"],
+        "PG": ["프록터", "p&g", "procter"],
+        "MA": ["마스터카드", "mastercard"],
+        "V": ["비자", "visa"],
+    }.get(symbol, [])
+
+    kws = [k for k in dict.fromkeys([kr_low, en_first, *extra_aliases]) if k and len(k) >= 2]
+
+    scored: list[tuple[int, str, dict[str, Any]]] = []
+    for it in items:
+        title = (it.get("title") or "").strip()
+        snip = (it.get("snippet") or "").strip()
+        t_low = title.lower()
+        b_low = f"{title} {snip}".lower()
+
+        score = 0
+        # Exact ticker word match in title
+        if len(sym_low) >= 2 and re.search(rf"\b{re.escape(sym_low)}\b", t_low):
+            score += 12
+        for kw in kws:
+            if kw in t_low:
+                score += 12
+                break
+            elif kw in b_low:
+                score += 4
+
+        if len(snip) >= 45:
+            score += 8
+        if len(re.findall(r"[가-힣]", title)) >= 4:
+            score += 3
+        if any(m in title for m in _GENERIC_MACRO_WORDS) and score < 12:
+            score -= 6
+
+        scored.append((score, it.get("published_at") or "", it))
+
+    scored.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    return [x[2] for x in scored[:5]]
+
+
+async def fetch_stock_overview(symbol: str, force_refresh: bool = False) -> dict[str, Any]:
+    """Ultra-fast overview fetcher (price, pre/after-hours, chart, consensus, TP, and #1 company issue)."""
+    sym = re.sub(r"[^A-Za-z0-9.\-]", "", symbol.upper().strip())[:10]
+    if not sym:
+        raise ValueError("유효한 티커 심볼을 입력해 주세요.")
+
+    now = time.time()
+    if not force_refresh and sym in _OVERVIEW_CACHE:
+        cached_at, payload = _OVERVIEW_CACHE[sym]
+        if now - cached_at < CACHE_TTL_SECONDS:
+            return payload
+
+    kr_alias = _KR_NAME_BY_SYMBOL.get(sym, "")
+    pop = next((s for s in POPULAR_STOCKS if s["symbol"] == sym), None)
+    default_name = pop["name"] if pop else sym
+    en_query = f'"{sym}" "{default_name.split()[0]}" when:7d' if default_name != sym else f'"{sym}" stock when:7d'
+
+    async with httpx.AsyncClient(
+        headers={"User-Agent": USER_AGENT},
+        follow_redirects=True,
+    ) as client:
+        naver_task = _fetch_naver_stock(client, sym)
+        finviz_task = _fetch_finviz(client, sym)
+        yf_chart_task = _fetch_yahoo_chart_v8(client, sym)
+        en_news_task = _fetch_google_news_rss(
+            client, en_query, category="news", badge="최신 뉴스", limit=5, lang="en"
+        )
+        naver_data, finviz_data, yf_chart, en_news = await asyncio.gather(
+            naver_task, finviz_task, yf_chart_task, en_news_task
+        )
+
+        # Fetch Naver Korean/Reuters news (fast ~0.4s) using resolved reuters_code
+        reuters_code = naver_data.get("reuters_code") or f"{sym}.O"
+        kr_name = naver_data.get("kr_name") or kr_alias
+        en_name = naver_data.get("name") or default_name
+        naver_news = await _fetch_naver_korean_news(
+            client, reuters_code, sym, kr_name=kr_name, en_name=en_name
+        )
+
+    quote: dict[str, Any] = {
+        "symbol": sym,
+        "name": en_name,
+        "kr_name": kr_name,
+        "price": None,
+        "previous_close": None,
+        "change": None,
+        "change_pct": None,
+        "currency": "USD",
+        "market_cap": None,
+        "day_high": None,
+        "day_low": None,
+        "week52_high": None,
+        "week52_low": None,
+        "sector": "",
+        "industry": "",
+        "target_mean": None,
+        "target_high": None,
+        "target_low": None,
+        "recommendation_key": "",
+        "analyst_count": 0,
+        "sparkline": [],
+        "market_status": "",
+        "extended": None,
+        "yahoo_url": f"https://finance.yahoo.com/quote/{sym}/",
+    }
+
+    for src in (naver_data, finviz_data, yf_chart):
+        if not src:
+            continue
+        if quote["price"] is None and src.get("price") is not None:
+            quote["price"] = src["price"]
+            quote["previous_close"] = src.get("previous_close")
+            quote["change"] = src.get("change")
+            quote["change_pct"] = src.get("change_pct")
+        if not quote["sparkline"] and src.get("sparkline"):
+            quote["sparkline"] = src["sparkline"]
+        if quote["market_cap"] is None and src.get("market_cap") is not None:
+            quote["market_cap"] = src["market_cap"]
+        if quote["target_mean"] is None and src.get("target_mean") is not None:
+            quote["target_mean"] = src["target_mean"]
+        if not quote["recommendation_key"] and src.get("recommendation_key"):
+            quote["recommendation_key"] = src["recommendation_key"]
+        if quote["week52_high"] is None and src.get("week52_high") is not None:
+            quote["week52_high"] = src["week52_high"]
+        if quote["week52_low"] is None and src.get("week52_low") is not None:
+            quote["week52_low"] = src["week52_low"]
+        if not quote["sector"] and src.get("sector"):
+            quote["sector"] = src["sector"]
+        if not quote["market_status"] and src.get("market_status"):
+            quote["market_status"] = src["market_status"]
+        if not quote["extended"] and src.get("extended"):
+            quote["extended"] = src["extended"]
+
+    quote["session_state"] = _compute_session_state(
+        quote.get("market_status") or "",
+        quote.get("extended"),
+    )
+
+    candidates = _pick_company_focused_candidates(
+        naver_news + en_news, sym, quote["kr_name"], quote["name"]
+    )
+
+    payload = {
+        "symbol": sym,
+        "fetched_at": datetime.now(timezone.utc).isoformat(),
+        "quote": quote,
+        "top_candidates": candidates,
+        "sources_status": {
+            "yahoo_finance": bool(quote.get("price") is not None),
+            "google_news": bool(naver_news or en_news),
+            "stocktwits": False,
+            "reddit": False,
+        },
+    }
+    _OVERVIEW_CACHE[sym] = (now, payload)
+    return payload
+
+
 async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> dict[str, Any]:
     sym = re.sub(r"[^A-Za-z0-9.\-]", "", symbol.upper().strip())[:10]
     if not sym:

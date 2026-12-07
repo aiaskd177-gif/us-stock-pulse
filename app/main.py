@@ -18,9 +18,18 @@ from app.config import (
     save_seen_alerts,
     save_settings,
 )
-from app.services.ai_summarizer import enrich_bundle_with_korean_ai
+from app.services.ai_summarizer import (
+    enrich_bundle_with_korean_ai,
+    enrich_overview_with_focused_briefing,
+)
+from app.services.article_reader import fetch_and_translate_article
 from app.services.notifier import send_briefing_notification, send_new_items_notification
-from app.services.stock_fetcher import fetch_live_quote, fetch_stock_bundle, search_stocks
+from app.services.stock_fetcher import (
+    fetch_live_quote,
+    fetch_stock_bundle,
+    fetch_stock_overview,
+    search_stocks,
+)
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -149,6 +158,59 @@ async def api_live_quote(symbol: str) -> dict[str, Any]:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"실시간 시세 조회 실패: {exc}") from exc
+
+
+@app.get("/api/stock/{symbol}/overview")
+async def api_stock_overview(symbol: str, refresh: bool = False) -> dict[str, Any]:
+    settings = load_settings()
+    try:
+        overview = await fetch_stock_overview(symbol, force_refresh=refresh)
+        return await enrich_overview_with_focused_briefing(overview, settings.gemini_api_key)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"종목 요약을 불러오지 못했습니다: {exc}") from exc
+
+
+@app.get("/api/stock/{symbol}/feed")
+async def api_stock_feed(symbol: str, refresh: bool = False) -> dict[str, Any]:
+    settings = load_settings()
+    try:
+        raw = await fetch_stock_bundle(symbol, force_refresh=refresh)
+        enriched = await enrich_bundle_with_korean_ai(raw, settings.gemini_api_key)
+        return {
+            "symbol": enriched["symbol"],
+            "fetched_at": enriched["fetched_at"],
+            "quote": enriched["quote"],
+            "sources_status": enriched["sources_status"],
+            "news": enriched["news"],
+            "sns": enriched["sns"],
+            "analyst": enriched["analyst"],
+        }
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"뉴스·루머 피드를 불러오지 못했습니다: {exc}") from exc
+
+
+@app.get("/api/article")
+async def api_read_article(
+    url: str = Query(..., min_length=5),
+    title: str = Query(default=""),
+    source: str = Query(default=""),
+    fallback_summary: str = Query(default=""),
+) -> dict[str, Any]:
+    settings = load_settings()
+    try:
+        return await fetch_and_translate_article(
+            url=url,
+            title=title,
+            source=source,
+            fallback_summary=fallback_summary,
+            gemini_api_key=settings.gemini_api_key,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"기사를 불러오지 못했습니다: {exc}") from exc
 
 
 @app.get("/api/stock/{symbol}")

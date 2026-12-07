@@ -28,6 +28,9 @@
     liveTimer: null,
     lastRegularPrice: null,
     lastExtendedPrice: null,
+    feedLoadedForSymbol: null,
+    feedLoading: false,
+    feedItemsById: {},
   };
 
   const $ = (id) => document.getElementById(id);
@@ -593,42 +596,42 @@
     }
 
     if (changed) {
-      // Also refresh top briefing key points with the translated Korean titles
-      const br = state.stockData.ai_briefing;
-      if (br) {
-        const news0 = state.stockData.news?.[0]?.ko_title;
-        const sns0 = state.stockData.sns?.[0]?.ko_title;
-        const anl0 = state.stockData.analyst?.[0]?.ko_title;
-        const pts = [];
-        if (news0) pts.push(`최신 뉴스: ${news0}`);
-        if (sns0) pts.push(`SNS·루머 동향: ${sns0}`);
-        if (anl0) pts.push(`월가 평가: ${anl0}`);
-        if (pts.length) {
-          br.key_points = pts;
-          $("briefingPoints").innerHTML = pts.map((p) => `<li>${escapeHtml(p)}</li>`).join("");
-        }
-      }
       renderFeed();
     }
   }
 
-  // ---- Stock Loading & Rendering ----
+  // ---- Stock Loading (Fast Overview First, Lazy Feed On Scroll) ----
   async function loadStock(symbol, forceRefresh = false) {
     const sym = (symbol || "NVDA").toUpperCase().trim();
     state.currentSymbol = sym;
+    state.feedLoadedForSymbol = null;
+    state.feedLoading = false;
+    state.feedItemsById = {};
     saveDeviceLastSymbol(sym);
     renderWatchlist();
 
     $("errorBox").classList.add("hidden");
-    $("loadingTitle").textContent = `${sym} 최신 정보와 AI 요약을 불러오는 중...`;
+    $("loadingTitle").textContent = `${sym} 시세와 AI 핵심 브리핑을 빠르게 불러오는 중...`;
+    $("loadingSub").textContent = "실시간 주가 · 컨센서스 · 핵심 이슈를 먼저 표시합니다.";
     $("loadingBanner").classList.remove("hidden");
 
+    // Reset feed area to lazy state
+    $("feedGrid").innerHTML = "";
+    $("snsNotice").classList.add("hidden");
+    $("countAll").textContent = "-";
+    $("countNews").textContent = "-";
+    $("countSns").textContent = "-";
+    $("countAnalyst").textContent = "-";
+
     try {
-      const data = await apiFetch(`/api/stock/${encodeURIComponent(sym)}?refresh=${forceRefresh ? "true" : "false"}`);
-      state.stockData = data;
-      renderStock(data);
-      // Run browser-side Korean translation safety net if any item arrived untranslated
-      ensureKoreanTranslations(data);
+      const data = await apiFetch(
+        `/api/stock/${encodeURIComponent(sym)}/overview?refresh=${forceRefresh ? "true" : "false"}`
+      );
+      state.stockData = { ...data, news: [], sns: [], analyst: [] };
+      renderOverview(state.stockData);
+      showFeedLazyPrompt();
+      // Translate top issue in browser if Render server IP got rate-limited
+      ensureTopIssueKorean(state.stockData);
     } catch (err) {
       $("errorBox").textContent = `⚠️ ${err.message}`;
       $("errorBox").classList.remove("hidden");
@@ -637,11 +640,109 @@
     }
   }
 
+  function showFeedLazyPrompt() {
+    $("feedLazyBox").classList.remove("hidden");
+    $("feedLazyPrompt").classList.remove("hidden");
+    $("feedLazyLoading").classList.add("hidden");
+  }
+
+  async function loadFeedIfNeeded(forceRefresh = false) {
+    const sym = state.currentSymbol;
+    if (!sym || state.feedLoading) return;
+    if (!forceRefresh && state.feedLoadedForSymbol === sym) return;
+
+    state.feedLoading = true;
+    $("feedLazyBox").classList.remove("hidden");
+    $("feedLazyPrompt").classList.add("hidden");
+    $("feedLazyLoading").classList.remove("hidden");
+
+    try {
+      const feed = await apiFetch(
+        `/api/stock/${encodeURIComponent(sym)}/feed?refresh=${forceRefresh ? "true" : "false"}`
+      );
+      if (state.currentSymbol !== sym || !state.stockData) return;
+
+      state.stockData.news = feed.news || [];
+      state.stockData.sns = feed.sns || [];
+      state.stockData.analyst = feed.analyst || [];
+      state.stockData.sources_status = {
+        ...(state.stockData.sources_status || {}),
+        ...(feed.sources_status || {}),
+      };
+      if (feed.quote?.analyst_count && !state.stockData.quote.analyst_count) {
+        state.stockData.quote = { ...state.stockData.quote, ...feed.quote };
+      }
+      state.feedLoadedForSymbol = sym;
+
+      // Refresh source pills & counts
+      const st = state.stockData.sources_status || {};
+      $("srcYahoo").classList.toggle("ok", !!st.yahoo_finance);
+      $("srcGNews").classList.toggle("ok", !!st.google_news);
+      $("srcReddit").classList.toggle("ok", !!st.reddit);
+      $("srcStocktwits").classList.toggle("ok", !!st.stocktwits);
+
+      const nCnt = state.stockData.news.length;
+      const sCnt = state.stockData.sns.length;
+      const aCnt = state.stockData.analyst.length;
+      $("countAll").textContent = nCnt + sCnt + aCnt;
+      $("countNews").textContent = nCnt;
+      $("countSns").textContent = sCnt;
+      $("countAnalyst").textContent = aCnt;
+
+      $("feedLazyBox").classList.add("hidden");
+      renderFeed();
+      ensureKoreanTranslations(state.stockData);
+    } catch (err) {
+      $("feedLazyLoading").classList.add("hidden");
+      $("feedLazyPrompt").classList.remove("hidden");
+      showToast(`피드를 불러오지 못했습니다: ${err.message}`);
+    } finally {
+      state.feedLoading = false;
+    }
+  }
+
+  async function ensureTopIssueKorean(data) {
+    if (!data || data.using_gemini) return;
+    const ti = data.ai_briefing?.top_issue;
+    if (!ti) return;
+    const texts = [];
+    if (needsKoreanTranslation(ti.title)) texts.push(ti.title);
+    if (needsKoreanTranslation(ti.summary)) texts.push(ti.summary);
+    if (!texts.length) return;
+    const trMap = await clientBatchTranslate(texts);
+    if (!state.stockData || state.stockData.symbol !== data.symbol) return;
+    if (trMap[ti.title]) {
+      ti.title = polishKoreanFinance(trMap[ti.title]);
+      $("topIssueTitle").textContent = ti.title;
+    }
+    if (trMap[ti.summary]) {
+      ti.summary = polishKoreanFinance(trMap[ti.summary]);
+      $("topIssueSummary").textContent = ti.summary;
+    }
+  }
+
   function triggerTickFlash(el, prevVal, nextVal) {
     if (prevVal == null || nextVal == null || prevVal === nextVal) return;
     el.classList.remove("tick-flash-up", "tick-flash-down");
     void el.offsetWidth;
     el.classList.add(nextVal > prevVal ? "tick-flash-up" : "tick-flash-down");
+  }
+
+  function formatBriefingPriceLine(q) {
+    if (q.price == null) return "시세 확인 중";
+    let line = `$${Number(q.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+    if (q.change_pct != null) {
+      const move = q.change_pct > 0 ? "상승" : q.change_pct < 0 ? "하락" : "보합";
+      const sign = q.change_pct > 0 ? "+" : "";
+      line += ` (전일 대비 ${sign}${Number(q.change_pct).toFixed(2)}% ${move})`;
+    }
+    const ext = q.extended;
+    if (ext && ext.price != null && ext.status === "OPEN") {
+      const lbl = (ext.session || "").includes("PRE") ? "프리마켓" : "애프터마켓";
+      const pctStr = ext.change_pct != null ? ` (${ext.change_pct >= 0 ? "+" : ""}${Number(ext.change_pct).toFixed(2)}%)` : "";
+      line += ` · ${lbl} $${Number(ext.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}${pctStr}`;
+    }
+    return line;
   }
 
   function renderPriceSection(q) {
@@ -674,7 +775,6 @@
       chEl.className = "price-change";
     }
 
-    // Extended hours (Pre-market / After-hours)
     const ext = q.extended;
     const extRow = $("extendedPriceRow");
     if (ext && ext.price != null) {
@@ -724,6 +824,7 @@
           session_state: live.session_state || state.stockData.quote.session_state,
         };
         renderPriceSection(state.stockData.quote);
+        $("briefingPriceLine").textContent = formatBriefingPriceLine(state.stockData.quote);
         const t = new Date();
         $("lastUpdated").textContent = `실시간 시세: ${t.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
       }
@@ -736,7 +837,7 @@
     state.liveTimer = setInterval(pollLiveQuote, 10000);
   }
 
-  function renderStock(data) {
+  function renderOverview(data) {
     const q = data.quote || {};
     $("stockHero").classList.remove("hidden");
     $("briefingCard").classList.remove("hidden");
@@ -811,7 +912,7 @@
     const fetchedDate = data.fetched_at ? new Date(data.fetched_at) : new Date();
     $("lastUpdated").textContent = `업데이트: ${fetchedDate.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}`;
 
-    // AI Briefing
+    // Focused AI Korean Comprehensive Briefing (Price, % Change, Consensus, TP, #1 Core Issue)
     const br = data.ai_briefing || {};
     const sent = br.overall_sentiment || "neutral";
     const sentBadge = $("overallSentimentBadge");
@@ -820,21 +921,21 @@
 
     $("aiModeBadge").textContent = data.ai_mode || "무료 자동 번역·요약";
     $("upgradeAiHintBtn").classList.toggle("hidden", !!data.using_gemini);
-    $("briefingSummary").textContent = br.overall_summary || "";
-    $("briefingPoints").innerHTML = (br.key_points || [])
-      .map((p) => `<li>${escapeHtml(p)}</li>`)
-      .join("");
+    $("briefingPriceLine").textContent = br.price_line || "-";
+    $("briefingConsensusLine").textContent = br.consensus_line || "-";
 
-    // Tab counts
-    const nCnt = (data.news || []).length;
-    const sCnt = (data.sns || []).length;
-    const aCnt = (data.analyst || []).length;
-    $("countAll").textContent = nCnt + sCnt + aCnt;
-    $("countNews").textContent = nCnt;
-    $("countSns").textContent = sCnt;
-    $("countAnalyst").textContent = aCnt;
-
-    renderFeed();
+    const ti = br.top_issue || {};
+    $("topIssueSource").textContent = ti.source || "";
+    $("topIssueTime").textContent = ti.published_label || "";
+    $("topIssueTitle").textContent = ti.title || "주요 이슈 요약";
+    const sumEl = $("topIssueSummary");
+    if (ti.summary && ti.summary.trim() !== (ti.title || "").trim()) {
+      sumEl.textContent = ti.summary;
+      sumEl.classList.remove("hidden");
+    } else {
+      sumEl.textContent = "";
+      sumEl.classList.add("hidden");
+    }
     updateWatchToggleBtn();
   }
 
@@ -868,6 +969,11 @@
       return;
     }
 
+    state.feedItemsById = {};
+    items.forEach((it) => {
+      state.feedItemsById[it.id] = it;
+    });
+
     grid.innerHTML = items
       .map((it) => {
         const cat = it.category || "news";
@@ -899,7 +1005,7 @@
 
         const primaryUrl = it.url || data.quote?.yahoo_url || "#";
         const extraLink = it.analysis_url
-          ? `<a href="${escapeHtml(it.analysis_url)}" target="_blank" rel="noopener noreferrer" class="secondary-link">Yahoo 애널리스트 페이지 ↗</a>`
+          ? `<a href="${escapeHtml(it.analysis_url)}" target="_blank" rel="noopener noreferrer" class="secondary-link" data-no-modal="1">Yahoo 애널리스트 ↗</a>`
           : "";
 
         const origTitleLine =
@@ -908,7 +1014,7 @@
             : "";
 
         return `
-          <article class="feed-card">
+          <article class="feed-card" data-item-id="${escapeHtml(it.id)}" role="button" tabindex="0" title="클릭해서 한글 번역 기사 읽기">
             <div class="card-meta-row">
               <span class="cat-badge ${cat}">${escapeHtml(catText)}</span>
               <span class="sentiment-pill ${sent}">${escapeHtml(SENTIMENT_LABELS[sent] || "중립")}</span>
@@ -920,14 +1026,110 @@
             <p class="card-summary">${escapeHtml(it.ko_summary || "")}</p>
             ${origTitleLine}
             <div class="card-footer">
-              <a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener noreferrer" class="source-link-btn">
-                원문 보기 ↗
-              </a>
-              ${extraLink}
+              <span class="card-read-hint">📖 한글 기사 읽기</span>
+              <div style="display:flex;align-items:center;gap:8px;">
+                ${extraLink}
+                <a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener noreferrer" class="source-link-btn" data-no-modal="1">
+                  원문 보기 ↗
+                </a>
+              </div>
             </div>
           </article>`;
       })
       .join("");
+
+    grid.querySelectorAll(".feed-card").forEach((card) => {
+      card.addEventListener("click", (e) => {
+        if (e.target.closest("[data-no-modal='1']")) return;
+        const it = state.feedItemsById[card.dataset.itemId];
+        if (it) openArticleReader(it);
+      });
+    });
+  }
+
+  // ---- Korean Translated Article Reader Modal ----
+  function closeArticleModal() {
+    $("articleModalBackdrop").classList.add("hidden");
+  }
+
+  async function openArticleReader(item) {
+    const cat = item.category || "news";
+    const badgeEl = $("articleModalBadge");
+    badgeEl.className = `cat-badge ${cat}`;
+    badgeEl.textContent =
+      cat === "analyst" ? "📊 애널리스트" : cat === "sns" ? "💬 X·SNS 루머" : "📰 최신 뉴스";
+
+    $("articleModalSource").textContent = item.source || "";
+    $("articleModalTime").textContent = item.published_label || "";
+    $("articleModalTitle").textContent = item.ko_title || item.title || "기사 보기";
+
+    const origEl = $("articleModalOrigTitle");
+    if (item.title && !isMostlyKorean(item.title)) {
+      origEl.textContent = `원제: ${item.title}`;
+      origEl.classList.remove("hidden");
+    } else {
+      origEl.classList.add("hidden");
+    }
+
+    const url = item.url || state.stockData?.quote?.yahoo_url || "#";
+    $("articleOriginalLink").href = url;
+    $("articleGoogleTranslateLink").href =
+      url.startsWith("http")
+        ? `https://translate.google.com/translate?sl=auto&tl=ko&u=${encodeURIComponent(url)}`
+        : "#";
+
+    $("articleModalBody").innerHTML = "";
+    $("articlePartialNotice").classList.add("hidden");
+    $("articleModalLoading").classList.remove("hidden");
+    $("articleModalBackdrop").classList.remove("hidden");
+
+    try {
+      const qs = new URLSearchParams({
+        url,
+        title: item.title || item.ko_title || "",
+        source: item.source || "",
+        fallback_summary: item.ko_summary || item.snippet || "",
+      });
+      const art = await apiFetch(`/api/article?${qs.toString()}`);
+
+      let koTitle = art.ko_title || item.ko_title || item.title || "";
+      let paras = Array.isArray(art.ko_paragraphs) ? [...art.ko_paragraphs] : [];
+
+      // Browser-side Korean translation safety net if Render IP failed to translate any paragraph
+      const needTr = [];
+      const titleKey = String(koTitle || "").trim().slice(0, 320);
+      if (titleKey && !isMostlyKorean(titleKey)) needTr.push(titleKey);
+      paras.forEach((p) => {
+        const pk = String(p || "").trim().slice(0, 320);
+        if (pk && !isMostlyKorean(pk)) needTr.push(pk);
+      });
+      if (needTr.length) {
+        const trMap = await clientBatchTranslate(needTr);
+        if (trMap[titleKey]) koTitle = polishKoreanFinance(trMap[titleKey]);
+        paras = paras.map((p) => {
+          const pk = String(p || "").trim().slice(0, 320);
+          return trMap[pk] ? polishKoreanFinance(trMap[pk]) : p;
+        });
+      }
+
+      $("articleModalTitle").textContent = koTitle;
+      if (!paras.length) {
+        paras = [item.ko_summary || "본문을 직접 불러올 수 없는 외부 기사입니다."];
+      }
+      $("articleModalBody").innerHTML = paras
+        .map((p) => `<p>${escapeHtml(p)}</p>`)
+        .join("");
+
+      if (art.google_translate_url) {
+        $("articleGoogleTranslateLink").href = art.google_translate_url;
+      }
+      $("articlePartialNotice").classList.toggle("hidden", !art.is_partial);
+    } catch (err) {
+      $("articleModalBody").innerHTML = `<p>${escapeHtml(item.ko_summary || "기사를 불러오지 못했습니다.")}</p>`;
+      $("articlePartialNotice").classList.remove("hidden");
+    } finally {
+      $("articleModalLoading").classList.add("hidden");
+    }
   }
 
   // ---- Alert Modal ("알림을 받아보시겠어요?") ----
@@ -1191,13 +1393,71 @@
       }
     });
 
-    // Tabs
+    // Tabs (clicking a tab also triggers lazy feed load if not loaded yet)
     document.querySelectorAll(".tab-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         state.currentTab = btn.dataset.tab;
         document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
-        renderFeed();
+        if (state.feedLoadedForSymbol !== state.currentSymbol) {
+          loadFeedIfNeeded();
+        } else {
+          renderFeed();
+        }
       });
+    });
+
+    // Lazy-load feed when user scrolls down or clicks "지금 불러오기"
+    $("loadFeedNowBtn").addEventListener("click", () => loadFeedIfNeeded());
+
+    function maybeTriggerScrollLoad() {
+      if (!state.stockData || state.feedLoading || state.feedLoadedForSymbol === state.currentSymbol) return;
+      const box = $("feedLazyBox");
+      if (!box || box.classList.contains("hidden")) return;
+      const rect = box.getBoundingClientRect();
+      if (rect.top <= window.innerHeight + 120 && window.scrollY > 30) {
+        loadFeedIfNeeded();
+      }
+    }
+    window.addEventListener("scroll", maybeTriggerScrollLoad, { passive: true });
+    window.addEventListener(
+      "wheel",
+      (e) => {
+        if (e.deltaY > 15 && state.stockData && state.feedLoadedForSymbol !== state.currentSymbol && !state.feedLoading) {
+          const box = $("feedLazyBox");
+          if (box && !box.classList.contains("hidden") && box.getBoundingClientRect().top <= window.innerHeight + 160) {
+            loadFeedIfNeeded();
+          }
+        }
+      },
+      { passive: true }
+    );
+
+    // Top issue box in AI Briefing -> open Korean article reader
+    $("briefingTopIssueBox").addEventListener("click", () => {
+      const ti = state.stockData?.ai_briefing?.top_issue;
+      if (!ti || !ti.url) return;
+      openArticleReader({
+        category: "news",
+        source: ti.source,
+        published_label: ti.published_label,
+        title: ti.original_title || ti.title,
+        ko_title: ti.title,
+        ko_summary: ti.summary,
+        url: ti.url,
+      });
+    });
+
+    // Article Reader Modal close
+    $("closeArticleModalBtn").addEventListener("click", closeArticleModal);
+    $("articleModalBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("articleModalBackdrop")) closeArticleModal();
+    });
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") {
+        closeArticleModal();
+        closeAlertModal();
+        closeSettingsModal();
+      }
     });
 
     // Alert modal
