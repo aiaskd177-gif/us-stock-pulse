@@ -87,18 +87,97 @@
     return data;
   }
 
+  // ---- Per-Device LocalStorage Persistence ----
+  const LS_KEYS = {
+    watchlist: "usp_watchlist_v1",
+    lastSymbol: "usp_last_symbol_v1",
+    liveAuto: "usp_live_auto_v1",
+    notifications: "usp_notif_v1",
+  };
+
+  function readDeviceWatchlist() {
+    try {
+      const raw = localStorage.getItem(LS_KEYS.watchlist);
+      if (raw === null) return null; // Never customized on this device yet
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        return parsed.map((s) => String(s).toUpperCase().trim()).filter(Boolean);
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  function saveDeviceWatchlist(list) {
+    try {
+      localStorage.setItem(LS_KEYS.watchlist, JSON.stringify(list));
+    } catch (_) {}
+  }
+
+  function readDeviceLastSymbol() {
+    try {
+      return (localStorage.getItem(LS_KEYS.lastSymbol) || "").toUpperCase().trim();
+    } catch (_) {
+      return "";
+    }
+  }
+
+  function saveDeviceLastSymbol(sym) {
+    try {
+      if (sym) localStorage.setItem(LS_KEYS.lastSymbol, sym);
+    } catch (_) {}
+  }
+
+  function readDeviceNotifications() {
+    try {
+      const raw = localStorage.getItem(LS_KEYS.notifications);
+      return raw ? JSON.parse(raw) : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveDeviceNotifications(notif) {
+    try {
+      localStorage.setItem(LS_KEYS.notifications, JSON.stringify(notif));
+    } catch (_) {}
+  }
+
   // ---- Settings & Watchlist ----
   async function loadSettings() {
     try {
       const data = await apiFetch("/api/settings");
       state.settings = data;
-      state.selectedChannel = data.notifications?.channel || "discord";
-      state.selectedAlertSymbols = new Set(data.notifications?.subscribed_symbols || data.watchlist || []);
+
+      // Per-device watchlist takes priority over server defaults (persists across Render restarts)
+      const deviceWatchlist = readDeviceWatchlist();
+      if (deviceWatchlist !== null) {
+        state.settings.watchlist = deviceWatchlist;
+      } else {
+        saveDeviceWatchlist(state.settings.watchlist || []);
+      }
+
+      // Restore per-device notification draft if server restarted with empty credentials
+      const srvNotif = state.settings.notifications || {};
+      const srvHasCred = !!(srvNotif.discord_webhook_url || srvNotif.telegram_bot_token || srvNotif.slack_webhook_url);
+      const devNotif = readDeviceNotifications();
+      if (!srvHasCred && devNotif) {
+        state.settings.notifications = { ...srvNotif, ...devNotif };
+      }
+
+      state.selectedChannel = state.settings.notifications?.channel || "discord";
+      state.selectedAlertSymbols = new Set(
+        state.settings.notifications?.subscribed_symbols || state.settings.watchlist || []
+      );
       renderWatchlist();
       updateAlertIndicator();
       updateAiStatusUI();
     } catch (err) {
       console.error(err);
+      const deviceWatchlist = readDeviceWatchlist();
+      if (deviceWatchlist !== null) {
+        state.settings.watchlist = deviceWatchlist;
+        renderWatchlist();
+      }
     }
   }
 
@@ -138,18 +217,30 @@
   function renderWatchlist() {
     const container = $("watchlistChips");
     const list = state.settings.watchlist || [];
+    if (!list.length) {
+      container.innerHTML = `<span class="watchlist-empty">종목을 검색한 뒤 '☆ 관심등록'을 눌러 이 기기에 고정하세요</span>`;
+      updateWatchToggleBtn();
+      return;
+    }
     container.innerHTML = list
       .map(
         (sym) => `
-      <button type="button" class="watch-chip ${sym === state.currentSymbol ? "active" : ""}" data-sym="${escapeHtml(sym)}">
-        ${escapeHtml(sym)}
-      </button>
+      <span class="watch-chip ${sym === state.currentSymbol ? "active" : ""}" data-sym="${escapeHtml(sym)}">
+        <button type="button" class="watch-chip-main" data-sym="${escapeHtml(sym)}">${escapeHtml(sym)}</button>
+        <button type="button" class="watch-chip-del" data-del="${escapeHtml(sym)}" title="${escapeHtml(sym)} 관심 종목에서 제거" aria-label="${escapeHtml(sym)} 제거">×</button>
+      </span>
     `
       )
       .join("");
 
-    container.querySelectorAll(".watch-chip").forEach((btn) => {
+    container.querySelectorAll(".watch-chip-main").forEach((btn) => {
       btn.addEventListener("click", () => loadStock(btn.dataset.sym));
+    });
+    container.querySelectorAll(".watch-chip-del").forEach((btn) => {
+      btn.addEventListener("click", (e) => {
+        e.stopPropagation();
+        updateWatchlistSymbol(btn.dataset.del, "remove");
+      });
     });
     updateWatchToggleBtn();
   }
@@ -160,23 +251,47 @@
     btn.textContent = isWatched ? "★ 관심등록됨" : "☆ 관심등록";
   }
 
+  async function updateWatchlistSymbol(sym, action) {
+    const clean = (sym || "").toUpperCase().trim();
+    if (!clean) return;
+
+    const current = Array.isArray(state.settings.watchlist) ? [...state.settings.watchlist] : [];
+    let updated;
+    if (action === "add") {
+      updated = current.includes(clean) ? current : [clean, ...current];
+      state.selectedAlertSymbols.add(clean);
+    } else {
+      updated = current.filter((s) => s !== clean);
+      state.selectedAlertSymbols.delete(clean);
+    }
+
+    // Save immediately on this device (localStorage) so it never resets
+    state.settings.watchlist = updated;
+    if (state.settings.notifications) {
+      state.settings.notifications.subscribed_symbols = Array.from(state.selectedAlertSymbols);
+    }
+    saveDeviceWatchlist(updated);
+    renderWatchlist();
+    showToast(
+      action === "remove"
+        ? `${clean}을(를) 이 기기의 관심 종목에서 제거했습니다.`
+        : `${clean}을(를) 이 기기의 관심 종목에 고정했습니다.`
+    );
+
+    // Best-effort sync to backend (ignore failure on ephemeral cloud restarts)
+    try {
+      await apiFetch("/api/settings/watchlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: clean, action }),
+      });
+    } catch (_) {}
+  }
+
   async function toggleWatchlistCurrent() {
     const sym = state.currentSymbol;
     const isWatched = (state.settings.watchlist || []).includes(sym);
-    try {
-      const res = await apiFetch("/api/settings/watchlist", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ symbol: sym, action: isWatched ? "remove" : "add" }),
-      });
-      state.settings.watchlist = res.watchlist;
-      state.settings.notifications.subscribed_symbols = res.subscribed_symbols;
-      state.selectedAlertSymbols = new Set(res.subscribed_symbols);
-      renderWatchlist();
-      showToast(isWatched ? `${sym}을(를) 관심 종목에서 제거했습니다.` : `${sym}을(를) 관심 종목에 추가했습니다.`);
-    } catch (err) {
-      showToast(err.message);
-    }
+    await updateWatchlistSymbol(sym, isWatched ? "remove" : "add");
   }
 
   // ---- Search ----
@@ -319,6 +434,7 @@
   async function loadStock(symbol, forceRefresh = false) {
     const sym = (symbol || "NVDA").toUpperCase().trim();
     state.currentSymbol = sym;
+    saveDeviceLastSymbol(sym);
     renderWatchlist();
 
     $("errorBox").classList.add("hidden");
@@ -779,6 +895,7 @@
         body: JSON.stringify(draft),
       });
       state.settings.notifications = res.notifications;
+      saveDeviceNotifications(res.notifications);
       updateAlertIndicator();
       showAlertFeedback("✅ 알림 설정이 저장되었습니다!", true);
       showToast("알림 설정이 저장되었습니다.");
@@ -864,6 +981,9 @@
     $("sendNowBtn").addEventListener("click", sendBriefingNow);
     $("liveToggleBtn").addEventListener("click", () => {
       state.liveAutoRefresh = !state.liveAutoRefresh;
+      try {
+        localStorage.setItem(LS_KEYS.liveAuto, state.liveAutoRefresh ? "1" : "0");
+      } catch (_) {}
       const btn = $("liveToggleBtn");
       btn.classList.toggle("active", state.liveAutoRefresh);
       btn.textContent = state.liveAutoRefresh ? "⚡ 실시간 ON" : "⏸ 실시간 OFF";
@@ -934,10 +1054,22 @@
 
   // ---- Boot ----
   async function boot() {
+    try {
+      const savedLive = localStorage.getItem(LS_KEYS.liveAuto);
+      if (savedLive === "0") {
+        state.liveAutoRefresh = false;
+        const btn = $("liveToggleBtn");
+        btn.classList.remove("active");
+        btn.textContent = "⏸ 실시간 OFF";
+      }
+    } catch (_) {}
+
     initSearch();
     initEvents();
     await Promise.all([loadSettings(), loadServerInfo()]);
-    const initial = (state.settings.watchlist && state.settings.watchlist[0]) || "NVDA";
+    const savedLast = readDeviceLastSymbol();
+    const firstWatch = (state.settings.watchlist && state.settings.watchlist[0]) || "";
+    const initial = savedLast || firstWatch || "NVDA";
     await loadStock(initial);
   }
 
