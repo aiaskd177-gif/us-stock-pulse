@@ -231,17 +231,35 @@
       clearTimeout(state.searchTimer);
       state.searchTimer = setTimeout(() => doSearch(val), 220);
     });
-    input.addEventListener("keydown", (e) => {
+    input.addEventListener("keydown", async (e) => {
       if (e.key === "Enter") {
         e.preventDefault();
-        const first = dropdown.querySelector(".search-item");
         const val = input.value.trim();
-        if (first) {
+        if (!val) return;
+        const first = dropdown.querySelector(".search-item");
+        if (first && !dropdown.classList.contains("hidden")) {
           first.click();
-        } else if (val) {
+          return;
+        }
+        // If user pressed Enter before debounce completed (e.g. Korean name), resolve via /api/search first
+        try {
+          const res = await apiFetch(`/api/search?q=${encodeURIComponent(val)}`);
+          const top = (res.results || [])[0];
           dropdown.classList.add("hidden");
           input.value = "";
+          clearBtn.classList.add("hidden");
+          if (top && top.symbol) {
+            loadStock(top.symbol);
+            return;
+          }
+        } catch (_) {}
+        if (/^[A-Za-z0-9.\-]+$/.test(val)) {
+          dropdown.classList.add("hidden");
+          input.value = "";
+          clearBtn.classList.add("hidden");
           loadStock(val.toUpperCase());
+        } else {
+          showToast(`'${val}'에 해당하는 미국 주식 티커를 찾지 못했습니다.`);
         }
       }
     });
