@@ -1,0 +1,396 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+  <meta name="theme-color" content="#0b1120" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <title>US Stock Pulse · 미국주식 AI 뉴스·SNS 루머·애널리스트</title>
+  <link rel="manifest" href="/manifest.json" />
+  <link rel="icon" href="/static/icon.svg" type="image/svg+xml" />
+  <link rel="stylesheet" href="/static/styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <!-- Header -->
+    <header class="top-header">
+      <div class="header-inner">
+        <div class="brand" id="brandHome" title="홈으로">
+          <img src="/static/icon.svg" alt="US Stock Pulse" class="brand-icon" />
+          <div class="brand-text">
+            <span class="brand-title">US Stock Pulse</span>
+            <span class="brand-sub">무료 AI 미국주식 브리핑</span>
+          </div>
+        </div>
+
+        <div class="search-wrap">
+          <div class="search-input-box">
+            <span class="search-ico" aria-hidden="true">🔍</span>
+            <input
+              type="text"
+              id="stockSearchInput"
+              placeholder="티커 또는 종목명 검색 (예: NVDA, 엔비디아, 테슬라)"
+              autocomplete="off"
+              spellcheck="false"
+            />
+            <button type="button" id="searchClearBtn" class="icon-clear hidden" aria-label="지우기">✕</button>
+          </div>
+          <div id="searchDropdown" class="search-dropdown hidden"></div>
+        </div>
+
+        <div class="header-actions">
+          <button type="button" id="openAlertBtn" class="btn btn-primary alert-trigger-btn">
+            <span class="bell-wrap">
+              🔔
+              <span id="alertStatusDot" class="status-dot hidden"></span>
+            </span>
+            <span class="btn-label">알림</span>
+          </button>
+          <button type="button" id="openSettingsBtn" class="btn btn-ghost" title="AI 요약 및 모바일 접속 설정">
+            ⚙️ <span class="btn-label hide-sm">설정</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Watchlist bar -->
+    <section class="watchlist-bar">
+      <div class="watchlist-inner">
+        <span class="watchlist-label">관심 종목</span>
+        <div id="watchlistChips" class="watchlist-chips"></div>
+      </div>
+    </section>
+
+    <!-- Main content -->
+    <main class="main-container">
+      <!-- Loading overlay / skeleton -->
+      <div id="loadingBanner" class="loading-banner hidden">
+        <div class="spinner"></div>
+        <div>
+          <strong id="loadingTitle">데이터를 불러오는 중...</strong>
+          <p id="loadingSub">Yahoo Finance, Reddit, Stocktwits, 뉴스를 수집하고 한국어로 요약하고 있어요.</p>
+        </div>
+      </div>
+
+      <!-- Error box -->
+      <div id="errorBox" class="error-box hidden"></div>
+
+      <!-- Stock Overview Hero -->
+      <section id="stockHero" class="hero-card hidden">
+        <div class="hero-top">
+          <div class="hero-identity">
+            <div class="ticker-row">
+              <h1 id="heroSymbol" class="hero-symbol">NVDA</h1>
+              <span id="heroKrName" class="kr-badge">엔비디아</span>
+              <span id="heroSector" class="sector-pill"></span>
+            </div>
+            <p id="heroCompany" class="hero-company">NVIDIA Corporation</p>
+          </div>
+
+          <div class="hero-actions">
+            <button type="button" id="toggleWatchBtn" class="btn btn-outline btn-sm">☆ 관심등록</button>
+            <button type="button" id="heroAlertBtn" class="btn btn-primary btn-sm">🔔 이 종목 알림</button>
+            <button type="button" id="sendNowBtn" class="btn btn-outline btn-sm" title="설정한 앱으로 지금 브리핑 보내기">📤 지금 보내기</button>
+            <button type="button" id="refreshBtn" class="btn btn-ghost btn-sm" title="최신 데이터 새로고침">↻</button>
+          </div>
+        </div>
+
+        <div class="hero-metrics-grid">
+          <div class="price-block">
+            <div class="price-main-row">
+              <span id="heroPrice" class="hero-price">$0.00</span>
+              <span id="heroChange" class="price-change">+0.00 (+0.00%)</span>
+            </div>
+            <div id="heroRangeMeta" class="price-submeta"></div>
+          </div>
+
+          <div class="sparkline-block">
+            <div class="sparkline-header">
+              <span>최근 1개월 추이</span>
+              <span id="sparklineRange" class="muted"></span>
+            </div>
+            <div id="sparklineContainer" class="sparkline-svg-wrap"></div>
+          </div>
+
+          <div class="consensus-block">
+            <div class="consensus-header">
+              <span>월가 애널리스트 컨센서스</span>
+              <span id="consensusBadge" class="consensus-badge">-</span>
+            </div>
+            <div class="consensus-body">
+              <div class="target-main">
+                <span class="muted">평균 목표가</span>
+                <strong id="targetMean">-</strong>
+                <span id="targetUpside" class="upside-tag"></span>
+              </div>
+              <div id="targetRange" class="muted small"></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="sources-strip">
+          <span class="muted small">연결된 무료 소스:</span>
+          <span id="srcYahoo" class="src-pill">Yahoo Finance</span>
+          <span id="srcGNews" class="src-pill">Google News</span>
+          <span id="srcReddit" class="src-pill">Reddit</span>
+          <span id="srcStocktwits" class="src-pill">Stocktwits</span>
+          <span id="lastUpdated" class="muted small ml-auto"></span>
+        </div>
+      </section>
+
+      <!-- AI Korean Executive Briefing -->
+      <section id="briefingCard" class="briefing-card hidden">
+        <div class="briefing-header">
+          <div class="briefing-title-group">
+            <span class="ai-spark">✨</span>
+            <h2>AI 한국어 종합 브리핑</h2>
+            <span id="overallSentimentBadge" class="sentiment-pill neutral">중립</span>
+          </div>
+          <div class="briefing-mode-wrap">
+            <span id="aiModeBadge" class="mode-badge">무료 자동 번역·요약</span>
+            <button type="button" id="upgradeAiHintBtn" class="link-btn">Gemini 무료 키 연결</button>
+          </div>
+        </div>
+        <p id="briefingSummary" class="briefing-summary"></p>
+        <ul id="briefingPoints" class="briefing-points"></ul>
+      </section>
+
+      <!-- Category Filter Tabs -->
+      <nav id="feedTabs" class="feed-tabs hidden" aria-label="정보 카테고리">
+        <button type="button" class="tab-btn active" data-tab="all">
+          전체 <span id="countAll" class="tab-count">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="news">
+          📰 최신 뉴스 <span id="countNews" class="tab-count">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="sns">
+          💬 X·SNS 루머 <span id="countSns" class="tab-count">0</span>
+        </button>
+        <button type="button" class="tab-btn" data-tab="analyst">
+          📊 애널리스트 평가 <span id="countAnalyst" class="tab-count">0</span>
+        </button>
+      </nav>
+
+      <!-- SNS Rumor Caution Notice (shown on SNS tab) -->
+      <div id="snsNotice" class="info-banner hidden">
+        ℹ️ <strong>X·SNS 루머 안내:</strong> 무료 소스(Reddit, Stocktwits, SNS 루머 보도)를 모아 한국어로 요약합니다. 커뮤니티 루머는 미확인 의견이 포함될 수 있으니 반드시 하단 <strong>원문 보기</strong>로 맥락을 확인하세요.
+      </div>
+
+      <!-- Feed Grid -->
+      <section id="feedGrid" class="feed-grid"></section>
+    </main>
+  </div>
+
+  <!-- Notification Popup Modal ("알림을 받아보시겠어요?") -->
+  <div id="alertModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="alertModalTitle">
+    <div class="modal-card">
+      <button type="button" id="closeAlertModalBtn" class="modal-close" aria-label="닫기">✕</button>
+
+      <!-- Step 1: Friendly Confirmation Prompt -->
+      <div id="alertStepPrompt" class="alert-prompt-step">
+        <div class="prompt-hero-icon">🔔</div>
+        <h2 id="alertModalTitle" class="modal-title center">알림을 받아보시겠어요?</h2>
+        <p class="modal-desc center">
+          선택한 미국 주식의 <strong>애널리스트 평가 변경</strong>, <strong>최신 속보</strong>, <strong>X·SNS 루머</strong>가 올라오면
+          한국어 AI 요약과 <strong>원문 보기 링크</strong>를 원하는 메신저 앱으로 바로 보내드립니다.
+        </p>
+
+        <div class="channel-preview-list">
+          <div class="preview-pill">⭐ <strong>Discord</strong> — 완전 무료 · 10초 설정 (가장 추천)</div>
+          <div class="preview-pill">📱 <strong>Telegram</strong> — 폰 메신저로 바로 수신</div>
+          <div class="preview-pill">💼 <strong>Slack</strong> — 업무 중 채널에서 확인</div>
+        </div>
+
+        <div class="prompt-actions">
+          <button type="button" id="confirmAlertYesBtn" class="btn btn-primary btn-lg full-width">
+            네, 알림 받을 앱 선택하기 →
+          </button>
+          <button type="button" id="confirmAlertNoBtn" class="btn btn-ghost full-width">
+            나중에 할게요
+          </button>
+        </div>
+      </div>
+
+      <!-- Step 2: App Picker & Configuration -->
+      <div id="alertStepConfig" class="alert-config-step hidden">
+        <div class="modal-header-row">
+          <div>
+            <h2 class="modal-title">알림 받을 앱 설정</h2>
+            <p class="modal-desc">100% 무료로 알림을 받을 메신저 앱을 선택하세요.</p>
+          </div>
+          <label class="switch-wrap" title="자동 알림 켜기/끄기">
+            <input type="checkbox" id="notifEnabledToggle" />
+            <span class="switch-slider"></span>
+            <span class="switch-text" id="notifEnabledLabel">꺼짐</span>
+          </label>
+        </div>
+
+        <!-- App cards -->
+        <div class="app-picker-grid" role="radiogroup" aria-label="알림 앱 선택">
+          <button type="button" class="app-choice active" data-channel="discord">
+            <span class="rec-tag">가장 추천 ⭐</span>
+            <span class="app-emoji">🎮</span>
+            <strong>Discord</strong>
+            <span class="app-desc">10초 Webhook 설정<br/>폰/PC 푸시 & 카드 UI</span>
+          </button>
+          <button type="button" class="app-choice" data-channel="telegram">
+            <span class="rec-tag alt">모바일 인기 📱</span>
+            <span class="app-emoji">✈️</span>
+            <strong>Telegram</strong>
+            <span class="app-desc">메신저 바로 수신<br/>봇 토큰 + Chat ID</span>
+          </button>
+          <button type="button" class="app-choice" data-channel="slack">
+            <span class="rec-tag alt">직장인 추천 💼</span>
+            <span class="app-emoji">💬</span>
+            <strong>Slack</strong>
+            <span class="app-desc">업무 채널 수신<br/>Incoming Webhook</span>
+          </button>
+        </div>
+
+        <!-- Channel-specific inputs & 3-step guide -->
+        <div id="cfgDiscord" class="channel-config-box">
+          <label class="field-label" for="discordWebhookInput">Discord Webhook URL</label>
+          <input
+            type="url"
+            id="discordWebhookInput"
+            class="text-input"
+            placeholder="https://discord.com/api/webhooks/..."
+          />
+          <details class="setup-guide" open>
+            <summary>📖 10초 만에 Discord 웹후크 만드는 법</summary>
+            <ol>
+              <li>Discord에서 나만의 개인 서버(또는 알림용 채널)를 엽니다.</li>
+              <li>채널 이름 옆 <strong>⚙️ 채널 편집 → 연동(Integrations) → 웹후크(Webhooks) → 새 웹후크</strong> 클릭</li>
+              <li><strong>웹후크 URL 복사</strong>를 눌러 위 입력칸에 붙여넣고 테스트를 누르세요!</li>
+            </ol>
+          </details>
+        </div>
+
+        <div id="cfgTelegram" class="channel-config-box hidden">
+          <label class="field-label" for="telegramTokenInput">Telegram Bot Token</label>
+          <input
+            type="text"
+            id="telegramTokenInput"
+            class="text-input"
+            placeholder="123456789:ABCdefGHIjklMNO..."
+          />
+          <label class="field-label mt-sm" for="telegramChatIdInput">Telegram Chat ID</label>
+          <input
+            type="text"
+            id="telegramChatIdInput"
+            class="text-input"
+            placeholder="예: 987654321"
+          />
+          <details class="setup-guide" open>
+            <summary>📖 Telegram 봇 연결 방법</summary>
+            <ol>
+              <li>텔레그램에서 <code>@BotFather</code> 검색 후 <code>/newbot</code> 명령으로 봇 토큰 발급</li>
+              <li>생성한 봇에게 아무 메시지나 1번 보낸 뒤, <code>@userinfobot</code>에서 본인 <strong>Chat ID</strong> 확인</li>
+              <li>위 두 칸에 입력하고 테스트 알림을 보내세요!</li>
+            </ol>
+          </details>
+        </div>
+
+        <div id="cfgSlack" class="channel-config-box hidden">
+          <label class="field-label" for="slackWebhookInput">Slack Incoming Webhook URL</label>
+          <input
+            type="url"
+            id="slackWebhookInput"
+            class="text-input"
+            placeholder="https://hooks.slack.com/services/T000/B000/XXXX"
+          />
+          <details class="setup-guide" open>
+            <summary>📖 Slack 웹후크 연결 방법</summary>
+            <ol>
+              <li><a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">api.slack.com/apps</a>에서 <strong>Create New App → From scratch</strong></li>
+              <li><strong>Incoming Webhooks</strong>를 켜고 <strong>Add New Webhook to Workspace</strong>에서 채널 선택</li>
+              <li>생성된 Webhook URL을 복사해 위에 붙여넣으세요.</li>
+            </ol>
+          </details>
+        </div>
+
+        <!-- Conditions & Stocks -->
+        <div class="config-section">
+          <span class="field-label">알림 받을 정보</span>
+          <div class="checkbox-row">
+            <label class="check-chip"><input type="checkbox" id="chkAlertAnalyst" checked /> 📊 애널리스트 평가 변경</label>
+            <label class="check-chip"><input type="checkbox" id="chkAlertNews" checked /> 📰 최신 뉴스</label>
+            <label class="check-chip"><input type="checkbox" id="chkAlertSns" checked /> 💬 X·SNS 루머</label>
+          </div>
+        </div>
+
+        <div class="config-section">
+          <span class="field-label">알림 받을 종목 (클릭해서 선택/해제)</span>
+          <div id="alertSymbolPicker" class="symbol-picker"></div>
+        </div>
+
+        <div class="config-section row-between">
+          <label class="field-label no-margin" for="intervalSelect">자동 확인 주기</label>
+          <select id="intervalSelect" class="select-input">
+            <option value="15">15분마다</option>
+            <option value="30" selected>30분마다</option>
+            <option value="60">1시간마다</option>
+            <option value="180">3시간마다</option>
+          </select>
+        </div>
+
+        <div id="alertFeedback" class="feedback-msg hidden"></div>
+
+        <div class="modal-footer-actions">
+          <button type="button" id="testAlertBtn" class="btn btn-outline">🧪 테스트 알림 보내기</button>
+          <button type="button" id="saveAlertBtn" class="btn btn-primary">✅ 알림 설정 저장</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings Modal (Free Gemini AI Key + Mobile LAN URL) -->
+  <div id="settingsModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="settingsModalTitle">
+    <div class="modal-card">
+      <button type="button" id="closeSettingsModalBtn" class="modal-close" aria-label="닫기">✕</button>
+      <h2 id="settingsModalTitle" class="modal-title">⚙️ AI 요약 및 모바일 접속 설정</h2>
+
+      <div class="settings-block">
+        <h3>✨ 무료 Gemini AI 요약 업그레이드 (선택)</h3>
+        <p class="modal-desc">
+          API 키 없이도 <strong>무료 자동 번역·요약</strong>이 기본 동작합니다.<br />
+          Google AI Studio에서 발급하는 <strong>무료 Gemini API 키</strong>를 넣으면 뉴스·루머·애널리스트 평가를 훨씬 자연스럽게 심층 요약해 줍니다.
+        </p>
+        <div id="geminiKeyStatus" class="status-pill-info">현재 상태: 무료 자동 번역·요약 모드</div>
+        <label class="field-label mt-sm" for="geminiKeyInput">Gemini API Key (무료 티어)</label>
+        <input
+          type="password"
+          id="geminiKeyInput"
+          class="text-input"
+          placeholder="AIzaSy... (비우고 저장하면 키 제거)"
+        />
+        <div class="row-between mt-sm">
+          <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener noreferrer" class="ext-link">
+            🔑 Google AI Studio 무료 키 발급 ↗
+          </a>
+          <button type="button" id="saveAiBtn" class="btn btn-primary btn-sm">저장 후 다시 요약</button>
+        </div>
+        <div id="aiFeedback" class="feedback-msg hidden"></div>
+      </div>
+
+      <div class="settings-block">
+        <h3>📱 휴대폰에서 바로 보기</h3>
+        <p class="modal-desc">
+          PC와 같은 Wi-Fi에 연결된 스마트폰 브라우저에서 아래 주소로 접속하면 앱처럼 볼 수 있습니다.
+          (iPhone Safari → 공유 → <strong>홈 화면에 추가</strong> / Android Chrome → <strong>앱 설치</strong>)
+        </p>
+        <div class="copy-url-row">
+          <code id="mobileUrlText">http://localhost:8000</code>
+          <button type="button" id="copyMobileUrlBtn" class="btn btn-outline btn-sm">복사</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>

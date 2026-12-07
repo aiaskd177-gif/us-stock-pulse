@@ -1,0 +1,811 @@
+(() => {
+  const state = {
+    currentSymbol: "NVDA",
+    currentTab: "all",
+    stockData: null,
+    settings: {
+      watchlist: ["NVDA", "TSLA", "AAPL", "MSFT", "PLTR"],
+      has_gemini_key: false,
+      gemini_api_key_masked: "",
+      notifications: {
+        enabled: false,
+        channel: "discord",
+        discord_webhook_url: "",
+        telegram_bot_token: "",
+        telegram_chat_id: "",
+        slack_webhook_url: "",
+        alert_news: true,
+        alert_sns: true,
+        alert_analyst: true,
+        interval_minutes: 30,
+        subscribed_symbols: ["NVDA", "TSLA", "AAPL"],
+      },
+    },
+    selectedChannel: "discord",
+    selectedAlertSymbols: new Set(["NVDA", "TSLA", "AAPL"]),
+    searchTimer: null,
+  };
+
+  const $ = (id) => document.getElementById(id);
+
+  const SENTIMENT_LABELS = {
+    bullish: "호재 · 강세",
+    bearish: "악재 · 약세",
+    rumor: "루머 · 확인필요",
+    neutral: "중립",
+  };
+
+  const OVERALL_SENTIMENT_LABELS = {
+    bullish: "강세 우위 📈",
+    bearish: "약세 주의 📉",
+    neutral: "중립 관망 ⚖️",
+  };
+
+  const REC_KEY_LABELS = {
+    strong_buy: "강력 매수",
+    buy: "매수 우위",
+    hold: "중립(보유)",
+    underperform: "비중축소",
+    sell: "매도 우위",
+  };
+
+  function escapeHtml(str) {
+    return String(str || "")
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;")
+      .replace(/'/g, "&#39;");
+  }
+
+  function showToast(msg, duration = 2800) {
+    const t = $("toast");
+    t.textContent = msg;
+    t.classList.remove("hidden");
+    clearTimeout(t._timer);
+    t._timer = setTimeout(() => t.classList.add("hidden"), duration);
+  }
+
+  function formatMarketCap(cap) {
+    if (!cap) return "";
+    if (cap >= 1e12) return `시총 $${(cap / 1e12).toFixed(2)}T`;
+    if (cap >= 1e9) return `시총 $${(cap / 1e9).toFixed(1)}B`;
+    if (cap >= 1e6) return `시총 $${(cap / 1e6).toFixed(0)}M`;
+    return "";
+  }
+
+  async function apiFetch(url, options = {}) {
+    const resp = await fetch(url, options);
+    const data = await resp.json().catch(() => ({}));
+    if (!resp.ok) {
+      throw new Error(data.detail || `요청 실패 (${resp.status})`);
+    }
+    return data;
+  }
+
+  // ---- Settings & Watchlist ----
+  async function loadSettings() {
+    try {
+      const data = await apiFetch("/api/settings");
+      state.settings = data;
+      state.selectedChannel = data.notifications?.channel || "discord";
+      state.selectedAlertSymbols = new Set(data.notifications?.subscribed_symbols || data.watchlist || []);
+      renderWatchlist();
+      updateAlertIndicator();
+      updateAiStatusUI();
+    } catch (err) {
+      console.error(err);
+    }
+  }
+
+  async function loadServerInfo() {
+    try {
+      const host = window.location.hostname;
+      const isLocal = host === "localhost" || host === "127.0.0.1";
+      if (!isLocal) {
+        $("mobileUrlText").textContent = window.location.origin;
+        return;
+      }
+      const info = await apiFetch("/api/server-info");
+      if (info.mobile_url_hint) {
+        $("mobileUrlText").textContent = info.mobile_url_hint;
+      }
+    } catch (_) {}
+  }
+
+  function updateAlertIndicator() {
+    const dot = $("alertStatusDot");
+    if (state.settings.notifications?.enabled) {
+      dot.classList.remove("hidden");
+    } else {
+      dot.classList.add("hidden");
+    }
+  }
+
+  function updateAiStatusUI() {
+    const el = $("geminiKeyStatus");
+    if (state.settings.has_gemini_key) {
+      el.textContent = `현재 상태: Gemini AI 무료 키 연결됨 (${state.settings.gemini_api_key_masked})`;
+    } else {
+      el.textContent = "현재 상태: 무료 자동 번역·요약 모드 (API 키 없이 작동 중)";
+    }
+  }
+
+  function renderWatchlist() {
+    const container = $("watchlistChips");
+    const list = state.settings.watchlist || [];
+    container.innerHTML = list
+      .map(
+        (sym) => `
+      <button type="button" class="watch-chip ${sym === state.currentSymbol ? "active" : ""}" data-sym="${escapeHtml(sym)}">
+        ${escapeHtml(sym)}
+      </button>
+    `
+      )
+      .join("");
+
+    container.querySelectorAll(".watch-chip").forEach((btn) => {
+      btn.addEventListener("click", () => loadStock(btn.dataset.sym));
+    });
+    updateWatchToggleBtn();
+  }
+
+  function updateWatchToggleBtn() {
+    const btn = $("toggleWatchBtn");
+    const isWatched = (state.settings.watchlist || []).includes(state.currentSymbol);
+    btn.textContent = isWatched ? "★ 관심등록됨" : "☆ 관심등록";
+  }
+
+  async function toggleWatchlistCurrent() {
+    const sym = state.currentSymbol;
+    const isWatched = (state.settings.watchlist || []).includes(sym);
+    try {
+      const res = await apiFetch("/api/settings/watchlist", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ symbol: sym, action: isWatched ? "remove" : "add" }),
+      });
+      state.settings.watchlist = res.watchlist;
+      state.settings.notifications.subscribed_symbols = res.subscribed_symbols;
+      state.selectedAlertSymbols = new Set(res.subscribed_symbols);
+      renderWatchlist();
+      showToast(isWatched ? `${sym}을(를) 관심 종목에서 제거했습니다.` : `${sym}을(를) 관심 종목에 추가했습니다.`);
+    } catch (err) {
+      showToast(err.message);
+    }
+  }
+
+  // ---- Search ----
+  function initSearch() {
+    const input = $("stockSearchInput");
+    const dropdown = $("searchDropdown");
+    const clearBtn = $("searchClearBtn");
+
+    async function doSearch(q) {
+      try {
+        const res = await apiFetch(`/api/search?q=${encodeURIComponent(q)}`);
+        const items = res.results || [];
+        if (!items.length) {
+          dropdown.innerHTML = `
+            <button type="button" class="search-item" data-sym="${escapeHtml(q.toUpperCase())}">
+              <div class="search-item-left">
+                <span class="search-item-sym">${escapeHtml(q.toUpperCase())} 직접 조회</span>
+                <span class="search-item-name">미국 주식 티커로 바로 검색</span>
+              </div>
+              <span class="search-exch">조회</span>
+            </button>`;
+        } else {
+          dropdown.innerHTML = items
+            .map(
+              (item) => `
+            <button type="button" class="search-item" data-sym="${escapeHtml(item.symbol)}">
+              <div class="search-item-left">
+                <span class="search-item-sym">
+                  ${escapeHtml(item.symbol)}
+                  ${item.kr ? `<span class="kr-badge">${escapeHtml(item.kr)}</span>` : ""}
+                </span>
+                <span class="search-item-name">${escapeHtml(item.name)}</span>
+              </div>
+              <span class="search-exch">${escapeHtml(item.exchange || "US")}</span>
+            </button>`
+            )
+            .join("");
+        }
+        dropdown.classList.remove("hidden");
+        dropdown.querySelectorAll(".search-item").forEach((el) => {
+          el.addEventListener("click", () => {
+            const sym = el.dataset.sym;
+            dropdown.classList.add("hidden");
+            input.value = "";
+            clearBtn.classList.add("hidden");
+            loadStock(sym);
+          });
+        });
+      } catch (_) {}
+    }
+
+    input.addEventListener("focus", () => doSearch(input.value.trim()));
+    input.addEventListener("input", () => {
+      const val = input.value.trim();
+      clearBtn.classList.toggle("hidden", !val);
+      clearTimeout(state.searchTimer);
+      state.searchTimer = setTimeout(() => doSearch(val), 220);
+    });
+    input.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        const first = dropdown.querySelector(".search-item");
+        const val = input.value.trim();
+        if (first) {
+          first.click();
+        } else if (val) {
+          dropdown.classList.add("hidden");
+          input.value = "";
+          loadStock(val.toUpperCase());
+        }
+      }
+    });
+    clearBtn.addEventListener("click", () => {
+      input.value = "";
+      clearBtn.classList.add("hidden");
+      input.focus();
+      doSearch("");
+    });
+    document.addEventListener("click", (e) => {
+      if (!e.target.closest(".search-wrap")) {
+        dropdown.classList.add("hidden");
+      }
+    });
+  }
+
+  // ---- Sparkline SVG ----
+  function renderSparkline(points) {
+    const wrap = $("sparklineContainer");
+    const rangeLabel = $("sparklineRange");
+    if (!points || points.length < 2) {
+      wrap.innerHTML = `<div class="muted small" style="padding-top:14px;">차트 데이터 없음</div>`;
+      rangeLabel.textContent = "";
+      return;
+    }
+    const vals = points.map((p) => p.close);
+    const min = Math.min(...vals);
+    const max = Math.max(...vals);
+    const span = max - min || 1;
+    const w = 260;
+    const h = 52;
+    const pad = 4;
+    const coords = points.map((p, i) => {
+      const x = (i / (points.length - 1)) * (w - pad * 2) + pad;
+      const y = h - pad - ((p.close - min) / span) * (h - pad * 2);
+      return [x, y];
+    });
+    const isUp = vals[vals.length - 1] >= vals[0];
+    const stroke = isUp ? "#10b981" : "#f43f5e";
+    const fill = isUp ? "rgba(16,185,129,0.16)" : "rgba(244,63,94,0.16)";
+    const pathD = coords.map((c, i) => `${i === 0 ? "M" : "L"}${c[0].toFixed(1)},${c[1].toFixed(1)}`).join(" ");
+    const areaD = `${pathD} L${coords[coords.length - 1][0].toFixed(1)},${h} L${coords[0][0].toFixed(1)},${h} Z`;
+
+    rangeLabel.textContent = `$${min.toFixed(1)} ~ $${max.toFixed(1)}`;
+    wrap.innerHTML = `
+      <svg viewBox="0 0 ${w} ${h}" width="100%" height="52" preserveAspectRatio="none">
+        <path d="${areaD}" fill="${fill}"></path>
+        <path d="${pathD}" fill="none" stroke="${stroke}" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"></path>
+      </svg>`;
+  }
+
+  // ---- Stock Loading & Rendering ----
+  async function loadStock(symbol, forceRefresh = false) {
+    const sym = (symbol || "NVDA").toUpperCase().trim();
+    state.currentSymbol = sym;
+    renderWatchlist();
+
+    $("errorBox").classList.add("hidden");
+    $("loadingTitle").textContent = `${sym} 최신 정보와 AI 요약을 불러오는 중...`;
+    $("loadingBanner").classList.remove("hidden");
+
+    try {
+      const data = await apiFetch(`/api/stock/${encodeURIComponent(sym)}?refresh=${forceRefresh ? "true" : "false"}`);
+      state.stockData = data;
+      renderStock(data);
+    } catch (err) {
+      $("errorBox").textContent = `⚠️ ${err.message}`;
+      $("errorBox").classList.remove("hidden");
+    } finally {
+      $("loadingBanner").classList.add("hidden");
+    }
+  }
+
+  function renderStock(data) {
+    const q = data.quote || {};
+    $("stockHero").classList.remove("hidden");
+    $("briefingCard").classList.remove("hidden");
+    $("feedTabs").classList.remove("hidden");
+
+    $("heroSymbol").textContent = data.symbol;
+    if (q.kr_name) {
+      $("heroKrName").textContent = q.kr_name;
+      $("heroKrName").classList.remove("hidden");
+    } else {
+      $("heroKrName").classList.add("hidden");
+    }
+    if (q.sector) {
+      $("heroSector").textContent = q.sector;
+      $("heroSector").classList.remove("hidden");
+    } else {
+      $("heroSector").classList.add("hidden");
+    }
+    $("heroCompany").textContent = q.name || data.symbol;
+
+    // Price
+    $("heroPrice").textContent = q.price != null ? `$${Number(q.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "시세 없음";
+    const chEl = $("heroChange");
+    if (q.change != null && q.change_pct != null) {
+      const sign = q.change >= 0 ? "+" : "";
+      chEl.textContent = `${sign}${q.change.toFixed(2)} (${sign}${q.change_pct.toFixed(2)}%)`;
+      chEl.className = `price-change ${q.change >= 0 ? "up" : "down"}`;
+    } else {
+      chEl.textContent = "-";
+      chEl.className = "price-change";
+    }
+
+    const metaParts = [];
+    const capText = formatMarketCap(q.market_cap);
+    if (capText) metaParts.push(capText);
+    if (q.week52_low != null && q.week52_high != null) {
+      metaParts.push(`52주 $${q.week52_low.toFixed(1)} ~ $${q.week52_high.toFixed(1)}`);
+    }
+    $("heroRangeMeta").textContent = metaParts.join(" · ");
+
+    renderSparkline(q.sparkline || []);
+
+    // Consensus
+    const recKey = (q.recommendation_key || "").toLowerCase();
+    const recEl = $("consensusBadge");
+    recEl.textContent = REC_KEY_LABELS[recKey] || (recKey ? recKey.toUpperCase() : "집계 중");
+    recEl.className = "consensus-badge " + (recKey.includes("buy") ? "bullish" : recKey.includes("sell") || recKey.includes("under") ? "bearish" : "");
+
+    if (q.target_mean != null) {
+      $("targetMean").textContent = `$${q.target_mean.toFixed(2)}`;
+      if (q.price) {
+        const upside = ((q.target_mean - q.price) / q.price) * 100;
+        const upEl = $("targetUpside");
+        upEl.textContent = `${upside >= 0 ? "+" : ""}${upside.toFixed(1)}%`;
+        upEl.className = `upside-tag ${upside >= 0 ? "up" : "down"}`;
+      } else {
+        $("targetUpside").textContent = "";
+      }
+      const rangeBits = [];
+      if (q.target_low != null && q.target_high != null) {
+        rangeBits.push(`최저 $${q.target_low.toFixed(0)} ~ 최고 $${q.target_high.toFixed(0)}`);
+      }
+      if (q.analyst_count) rangeBits.push(`애널리스트 ${q.analyst_count}명`);
+      $("targetRange").textContent = rangeBits.join(" · ");
+    } else {
+      $("targetMean").textContent = "정보 없음";
+      $("targetUpside").textContent = "";
+      $("targetRange").textContent = "월가 목표주가 집계 없음";
+    }
+
+    // Sources status
+    const st = data.sources_status || {};
+    $("srcYahoo").classList.toggle("ok", !!st.yahoo_finance);
+    $("srcGNews").classList.toggle("ok", !!st.google_news);
+    $("srcReddit").classList.toggle("ok", !!st.reddit);
+    $("srcStocktwits").classList.toggle("ok", !!st.stocktwits);
+
+    const fetchedDate = data.fetched_at ? new Date(data.fetched_at) : new Date();
+    $("lastUpdated").textContent = `업데이트: ${fetchedDate.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit" })}`;
+
+    // AI Briefing
+    const br = data.ai_briefing || {};
+    const sent = br.overall_sentiment || "neutral";
+    const sentBadge = $("overallSentimentBadge");
+    sentBadge.textContent = OVERALL_SENTIMENT_LABELS[sent] || "중립";
+    sentBadge.className = `sentiment-pill ${sent}`;
+
+    $("aiModeBadge").textContent = data.ai_mode || "무료 자동 번역·요약";
+    $("upgradeAiHintBtn").classList.toggle("hidden", !!data.using_gemini);
+    $("briefingSummary").textContent = br.overall_summary || "";
+    $("briefingPoints").innerHTML = (br.key_points || [])
+      .map((p) => `<li>${escapeHtml(p)}</li>`)
+      .join("");
+
+    // Tab counts
+    const nCnt = (data.news || []).length;
+    const sCnt = (data.sns || []).length;
+    const aCnt = (data.analyst || []).length;
+    $("countAll").textContent = nCnt + sCnt + aCnt;
+    $("countNews").textContent = nCnt;
+    $("countSns").textContent = sCnt;
+    $("countAnalyst").textContent = aCnt;
+
+    renderFeed();
+    updateWatchToggleBtn();
+  }
+
+  function renderFeed() {
+    const data = state.stockData;
+    if (!data) return;
+
+    const tab = state.currentTab;
+    $("snsNotice").classList.toggle("hidden", tab !== "sns");
+
+    let items = [];
+    if (tab === "news") items = data.news || [];
+    else if (tab === "sns") items = data.sns || [];
+    else if (tab === "analyst") items = data.analyst || [];
+    else {
+      // Interleave top analyst + news + sns cleanly in "all"
+      const a = data.analyst || [];
+      const n = data.news || [];
+      const s = data.sns || [];
+      const maxLen = Math.max(a.length, n.length, s.length);
+      for (let i = 0; i < maxLen; i++) {
+        if (a[i]) items.push(a[i]);
+        if (n[i]) items.push(n[i]);
+        if (s[i]) items.push(s[i]);
+      }
+    }
+
+    const grid = $("feedGrid");
+    if (!items.length) {
+      grid.innerHTML = `<div class="empty-state">현재 이 카테고리에서 수집된 최신 항목이 없습니다. 잠시 후 새로고침해 보세요.</div>`;
+      return;
+    }
+
+    grid.innerHTML = items
+      .map((it) => {
+        const cat = it.category || "news";
+        const sent = it.sentiment || "neutral";
+        const catText =
+          cat === "analyst" ? `📊 ${it.source_badge || "애널리스트"}` :
+          cat === "sns" ? `💬 ${it.source_badge || "SNS·루머"}` :
+          `📰 ${it.source_badge || "최신 뉴스"}`;
+
+        let analystBar = "";
+        if (cat === "analyst" && it.firm) {
+          const gradeStr =
+            it.from_grade && it.to_grade && it.from_grade !== it.to_grade
+              ? `${escapeHtml(it.from_grade)} → ${escapeHtml(it.to_grade)}`
+              : escapeHtml(it.to_grade || "-");
+          const ptStr =
+            it.price_target != null && it.price_target > 0
+              ? it.prior_price_target != null && it.prior_price_target > 0 && it.prior_price_target !== it.price_target
+                ? `$${it.prior_price_target} → $${it.price_target}`
+                : `$${it.price_target}`
+              : "";
+          analystBar = `
+            <div class="analyst-metrics-bar">
+              <span class="analyst-chip">기관: <strong>${escapeHtml(it.firm)}</strong></span>
+              <span class="analyst-chip">의견: <strong>${gradeStr}</strong></span>
+              ${ptStr ? `<span class="analyst-chip">목표가: <strong>${ptStr}</strong></span>` : ""}
+            </div>`;
+        }
+
+        const primaryUrl = it.url || data.quote?.yahoo_url || "#";
+        const extraLink = it.analysis_url
+          ? `<a href="${escapeHtml(it.analysis_url)}" target="_blank" rel="noopener noreferrer" class="secondary-link">Yahoo 애널리스트 페이지 ↗</a>`
+          : "";
+
+        return `
+          <article class="feed-card">
+            <div class="card-meta-row">
+              <span class="cat-badge ${cat}">${escapeHtml(catText)}</span>
+              <span class="sentiment-pill ${sent}">${escapeHtml(SENTIMENT_LABELS[sent] || "중립")}</span>
+              <span class="card-source">${escapeHtml(it.source || "")}</span>
+              <span class="card-time">${escapeHtml(it.published_label || "")}</span>
+            </div>
+            <h3 class="card-title">${escapeHtml(it.ko_title || it.title)}</h3>
+            ${analystBar}
+            <p class="card-summary">${escapeHtml(it.ko_summary || "")}</p>
+            <div class="card-original-en">원제: ${escapeHtml(it.title || "")}</div>
+            <div class="card-footer">
+              <a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener noreferrer" class="source-link-btn">
+                원문 보기 ↗
+              </a>
+              ${extraLink}
+            </div>
+          </article>`;
+      })
+      .join("");
+  }
+
+  // ---- Alert Modal ("알림을 받아보시겠어요?") ----
+  function openAlertModal(preselectSymbol = null) {
+    if (preselectSymbol) {
+      state.selectedAlertSymbols.add(preselectSymbol);
+    }
+    populateAlertForm();
+    $("alertFeedback").classList.add("hidden");
+
+    // Always show the friendly "알림을 받아보시겠어요?" prompt first when not yet enabled,
+    // or show prompt when clicking the bell if user hasn't configured webhook yet.
+    const cfg = state.settings.notifications || {};
+    const hasConfigured =
+      cfg.enabled ||
+      !!cfg.discord_webhook_url ||
+      !!cfg.telegram_bot_token ||
+      !!cfg.slack_webhook_url;
+
+    if (hasConfigured) {
+      $("alertStepPrompt").classList.add("hidden");
+      $("alertStepConfig").classList.remove("hidden");
+    } else {
+      $("alertStepPrompt").classList.remove("hidden");
+      $("alertStepConfig").classList.add("hidden");
+    }
+
+    $("alertModalBackdrop").classList.remove("hidden");
+  }
+
+  function closeAlertModal() {
+    $("alertModalBackdrop").classList.add("hidden");
+  }
+
+  function selectChannelUI(channel) {
+    state.selectedChannel = channel;
+    document.querySelectorAll(".app-choice").forEach((el) => {
+      el.classList.toggle("active", el.dataset.channel === channel);
+    });
+    $("cfgDiscord").classList.toggle("hidden", channel !== "discord");
+    $("cfgTelegram").classList.toggle("hidden", channel !== "telegram");
+    $("cfgSlack").classList.toggle("hidden", channel !== "slack");
+  }
+
+  function populateAlertForm() {
+    const n = state.settings.notifications || {};
+    $("notifEnabledToggle").checked = !!n.enabled;
+    $("notifEnabledLabel").textContent = n.enabled ? "켜짐" : "꺼짐";
+    selectChannelUI(n.channel || "discord");
+
+    $("discordWebhookInput").value = n.discord_webhook_url || "";
+    $("telegramTokenInput").value = n.telegram_bot_token || "";
+    $("telegramChatIdInput").value = n.telegram_chat_id || "";
+    $("slackWebhookInput").value = n.slack_webhook_url || "";
+
+    $("chkAlertAnalyst").checked = n.alert_analyst !== false;
+    $("chkAlertNews").checked = n.alert_news !== false;
+    $("chkAlertSns").checked = n.alert_sns !== false;
+    $("intervalSelect").value = String(n.interval_minutes || 30);
+
+    renderAlertSymbolPicker();
+  }
+
+  function renderAlertSymbolPicker() {
+    const picker = $("alertSymbolPicker");
+    const allSyms = Array.from(
+      new Set([...(state.settings.watchlist || []), state.currentSymbol, ...state.selectedAlertSymbols])
+    ).filter(Boolean);
+
+    picker.innerHTML = allSyms
+      .map(
+        (sym) => `
+      <button type="button" class="sym-toggle ${state.selectedAlertSymbols.has(sym) ? "selected" : ""}" data-sym="${escapeHtml(sym)}">
+        ${state.selectedAlertSymbols.has(sym) ? "✓ " : ""}${escapeHtml(sym)}
+      </button>`
+      )
+      .join("");
+
+    picker.querySelectorAll(".sym-toggle").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const s = btn.dataset.sym;
+        if (state.selectedAlertSymbols.has(s)) state.selectedAlertSymbols.delete(s);
+        else state.selectedAlertSymbols.add(s);
+        renderAlertSymbolPicker();
+      });
+    });
+  }
+
+  function collectAlertFormSettings(forceEnable = null) {
+    const enabled = forceEnable !== null ? forceEnable : $("notifEnabledToggle").checked;
+    return {
+      enabled,
+      channel: state.selectedChannel,
+      discord_webhook_url: $("discordWebhookInput").value.trim(),
+      telegram_bot_token: $("telegramTokenInput").value.trim(),
+      telegram_chat_id: $("telegramChatIdInput").value.trim(),
+      slack_webhook_url: $("slackWebhookInput").value.trim(),
+      alert_analyst: $("chkAlertAnalyst").checked,
+      alert_news: $("chkAlertNews").checked,
+      alert_sns: $("chkAlertSns").checked,
+      interval_minutes: Number($("intervalSelect").value) || 30,
+      subscribed_symbols: Array.from(state.selectedAlertSymbols),
+    };
+  }
+
+  function showAlertFeedback(msg, isOk) {
+    const el = $("alertFeedback");
+    el.textContent = msg;
+    el.className = `feedback-msg ${isOk ? "ok" : "err"}`;
+    el.classList.remove("hidden");
+  }
+
+  async function testNotification() {
+    const btn = $("testAlertBtn");
+    btn.disabled = true;
+    btn.textContent = "전송 중...";
+    try {
+      const payload = {
+        symbol: state.currentSymbol,
+        settings: collectAlertFormSettings(true),
+      };
+      const res = await apiFetch("/api/notifications/test", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      showAlertFeedback(`✅ ${res.message}`, true);
+    } catch (err) {
+      showAlertFeedback(`⚠️ ${err.message}`, false);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "🧪 테스트 알림 보내기";
+    }
+  }
+
+  async function saveNotificationSettings() {
+    const btn = $("saveAlertBtn");
+    btn.disabled = true;
+    try {
+      // Automatically turn ON if user filled a webhook/token and hasn't explicitly toggled off
+      const draft = collectAlertFormSettings();
+      const hasCred =
+        (draft.channel === "discord" && draft.discord_webhook_url) ||
+        (draft.channel === "telegram" && draft.telegram_bot_token && draft.telegram_chat_id) ||
+        (draft.channel === "slack" && draft.slack_webhook_url);
+      if (hasCred && !state.settings.notifications.enabled && !draft.enabled) {
+        draft.enabled = true;
+        $("notifEnabledToggle").checked = true;
+        $("notifEnabledLabel").textContent = "켜짐";
+      }
+      const res = await apiFetch("/api/settings/notifications", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(draft),
+      });
+      state.settings.notifications = res.notifications;
+      updateAlertIndicator();
+      showAlertFeedback("✅ 알림 설정이 저장되었습니다!", true);
+      showToast("알림 설정이 저장되었습니다.");
+    } catch (err) {
+      showAlertFeedback(`⚠️ ${err.message}`, false);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  async function sendBriefingNow() {
+    const n = state.settings.notifications || {};
+    const hasCred =
+      (n.channel === "discord" && n.discord_webhook_url) ||
+      (n.channel === "telegram" && n.telegram_bot_token && n.telegram_chat_id) ||
+      (n.channel === "slack" && n.slack_webhook_url);
+    if (!hasCred) {
+      openAlertModal(state.currentSymbol);
+      showToast("먼저 알림 받을 앱(Discord/Telegram/Slack)을 연결해 주세요!");
+      return;
+    }
+    const btn = $("sendNowBtn");
+    btn.disabled = true;
+    btn.textContent = "전송 중...";
+    try {
+      const res = await apiFetch(`/api/notifications/send-briefing/${encodeURIComponent(state.currentSymbol)}`, {
+        method: "POST",
+      });
+      showToast(`🚀 ${res.message}`);
+    } catch (err) {
+      showToast(`⚠️ ${err.message}`);
+    } finally {
+      btn.disabled = false;
+      btn.textContent = "📤 지금 보내기";
+    }
+  }
+
+  // ---- Settings Modal (AI Key & Mobile URL) ----
+  function openSettingsModal() {
+    $("aiFeedback").classList.add("hidden");
+    $("geminiKeyInput").value = "";
+    updateAiStatusUI();
+    $("settingsModalBackdrop").classList.remove("hidden");
+  }
+
+  function closeSettingsModal() {
+    $("settingsModalBackdrop").classList.add("hidden");
+  }
+
+  async function saveAiKey() {
+    const key = $("geminiKeyInput").value.trim();
+    const btn = $("saveAiBtn");
+    btn.disabled = true;
+    try {
+      await apiFetch("/api/settings/ai", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ gemini_api_key: key }),
+      });
+      await loadSettings();
+      const fb = $("aiFeedback");
+      fb.textContent = key
+        ? "✅ 무료 Gemini API 키가 저장되었습니다! 현재 종목을 다시 요약합니다."
+        : "✅ 키가 제거되어 기본 무료 자동 번역·요약 모드로 전환되었습니다.";
+      fb.className = "feedback-msg ok";
+      fb.classList.remove("hidden");
+      loadStock(state.currentSymbol, false);
+    } catch (err) {
+      const fb = $("aiFeedback");
+      fb.textContent = `⚠️ ${err.message}`;
+      fb.className = "feedback-msg err";
+      fb.classList.remove("hidden");
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
+  // ---- Event Wiring ----
+  function initEvents() {
+    $("brandHome").addEventListener("click", () => loadStock(state.settings.watchlist[0] || "NVDA"));
+    $("toggleWatchBtn").addEventListener("click", toggleWatchlistCurrent);
+    $("refreshBtn").addEventListener("click", () => loadStock(state.currentSymbol, true));
+    $("sendNowBtn").addEventListener("click", sendBriefingNow);
+
+    // Tabs
+    document.querySelectorAll(".tab-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        state.currentTab = btn.dataset.tab;
+        document.querySelectorAll(".tab-btn").forEach((b) => b.classList.toggle("active", b === btn));
+        renderFeed();
+      });
+    });
+
+    // Alert modal
+    $("openAlertBtn").addEventListener("click", () => openAlertModal());
+    $("heroAlertBtn").addEventListener("click", () => openAlertModal(state.currentSymbol));
+    $("closeAlertModalBtn").addEventListener("click", closeAlertModal);
+    $("confirmAlertNoBtn").addEventListener("click", closeAlertModal);
+    $("confirmAlertYesBtn").addEventListener("click", () => {
+      $("alertStepPrompt").classList.add("hidden");
+      $("alertStepConfig").classList.remove("hidden");
+    });
+    $("alertModalBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("alertModalBackdrop")) closeAlertModal();
+    });
+
+    document.querySelectorAll(".app-choice").forEach((btn) => {
+      btn.addEventListener("click", () => selectChannelUI(btn.dataset.channel));
+    });
+    $("notifEnabledToggle").addEventListener("change", (e) => {
+      $("notifEnabledLabel").textContent = e.target.checked ? "켜짐" : "꺼짐";
+    });
+    $("testAlertBtn").addEventListener("click", testNotification);
+    $("saveAlertBtn").addEventListener("click", saveNotificationSettings);
+
+    // Settings modal
+    $("openSettingsBtn").addEventListener("click", openSettingsModal);
+    $("upgradeAiHintBtn").addEventListener("click", openSettingsModal);
+    $("closeSettingsModalBtn").addEventListener("click", closeSettingsModal);
+    $("settingsModalBackdrop").addEventListener("click", (e) => {
+      if (e.target === $("settingsModalBackdrop")) closeSettingsModal();
+    });
+    $("saveAiBtn").addEventListener("click", saveAiKey);
+    $("copyMobileUrlBtn").addEventListener("click", async () => {
+      const url = $("mobileUrlText").textContent;
+      try {
+        await navigator.clipboard.writeText(url);
+        showToast(`모바일 주소가 복사되었습니다: ${url}`);
+      } catch (_) {
+        showToast(url);
+      }
+    });
+  }
+
+  // ---- Boot ----
+  async function boot() {
+    initSearch();
+    initEvents();
+    await Promise.all([loadSettings(), loadServerInfo()]);
+    const initial = (state.settings.watchlist && state.settings.watchlist[0]) || "NVDA";
+    await loadStock(initial);
+  }
+
+  boot();
+})();
