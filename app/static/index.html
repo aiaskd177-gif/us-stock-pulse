@@ -120,12 +120,13 @@
             <div id="heroRangeMeta" class="price-submeta"></div>
           </div>
 
-          <div class="sparkline-block">
+          <div class="sparkline-block clickable-sparkline" id="openProChartBox" role="button" tabindex="0" title="클릭해서 봉차트 및 보조지표 크게 보기">
             <div class="sparkline-header">
               <span>최근 1개월 추이</span>
-              <span id="sparklineRange" class="muted"></span>
+              <span class="expand-chart-pill">📊 크게 보기 ↗</span>
             </div>
             <div id="sparklineContainer" class="sparkline-svg-wrap"></div>
+            <div id="sparklineRange" class="muted small"></div>
           </div>
 
           <div class="consensus-block">
@@ -436,6 +437,107 @@
         <div class="copy-url-row">
           <code id="mobileUrlText">http://localhost:8000</code>
           <button type="button" id="copyMobileUrlBtn" class="btn btn-outline btn-sm">복사</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Pro Candlestick & Technical Indicator Chart Modal -->
+  <div id="chartModalBackdrop" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="proChartTitle">
+    <div class="modal-card chart-modal-card">
+      <button type="button" id="closeChartModalBtn" class="modal-close" aria-label="닫기">✕</button>
+      <div class="chart-modal-top">
+        <div>
+          <h2 id="proChartTitle" class="chart-modal-title">NVDA 전문 봉차트</h2>
+          <span id="proChartMeta" class="muted small"></span>
+        </div>
+        <div class="chart-tf-group" role="tablist" aria-label="봉 시간대">
+          <button type="button" class="chart-tf-btn" data-tf="5m">5분</button>
+          <button type="button" class="chart-tf-btn" data-tf="15m">15분</button>
+          <button type="button" class="chart-tf-btn" data-tf="60m">60분</button>
+          <button type="button" class="chart-tf-btn active" data-tf="1d">일봉</button>
+          <button type="button" class="chart-tf-btn" data-tf="1wk">주봉</button>
+          <button type="button" class="chart-tf-btn" data-tf="1mo">월봉</button>
+          <button type="button" class="chart-tf-btn" data-tf="1y">연봉</button>
+        </div>
+      </div>
+
+      <!-- Indicator Toolbar -->
+      <div class="chart-ind-toolbar">
+        <div class="ind-group">
+          <span class="ind-group-label">이평선</span>
+          <div id="proMaToggles" class="ind-chip-row"></div>
+        </div>
+        <div class="ind-group">
+          <span class="ind-group-label">보조지표</span>
+          <div class="ind-chip-row">
+            <button type="button" id="toggleIndVol" class="ind-chip active">거래량</button>
+            <button type="button" id="toggleIndRsi" class="ind-chip active">RSI</button>
+            <button type="button" id="toggleIndStoch" class="ind-chip">스토캐스틱 슬로</button>
+            <button type="button" id="toggleIndMacd" class="ind-chip">MACD</button>
+            <button type="button" id="toggleChartCfgBtn" class="ind-chip cfg-btn">⚙️ 수치 설정</button>
+          </div>
+        </div>
+      </div>
+
+      <!-- Collapsible Indicator Parameter Settings -->
+      <div id="proChartSettingsPanel" class="chart-cfg-panel hidden">
+        <div class="chart-cfg-grid">
+          <div class="cfg-box">
+            <span class="cfg-title">이동평균선 (MA 기간)</span>
+            <div class="cfg-inputs-row">
+              <label>MA1 <input type="number" id="cfgMa0" min="1" max="500" value="5" /></label>
+              <label>MA2 <input type="number" id="cfgMa1" min="1" max="500" value="20" /></label>
+              <label>MA3 <input type="number" id="cfgMa2" min="1" max="500" value="60" /></label>
+              <label>MA4 <input type="number" id="cfgMa3" min="1" max="500" value="120" /></label>
+              <label>MA5 <input type="number" id="cfgMa4" min="1" max="500" value="200" /></label>
+            </div>
+          </div>
+          <div class="cfg-box">
+            <span class="cfg-title">RSI · 스토캐스틱 슬로 · MACD</span>
+            <div class="cfg-inputs-row">
+              <label>RSI <input type="number" id="cfgRsiPeriod" min="2" max="100" value="14" /></label>
+              <label>Stoch K <input type="number" id="cfgStochK" min="2" max="100" value="14" /></label>
+              <label>Slow K <input type="number" id="cfgStochSlowK" min="1" max="50" value="3" /></label>
+              <label>Slow D <input type="number" id="cfgStochSlowD" min="1" max="50" value="3" /></label>
+              <label>MACD 단기 <input type="number" id="cfgMacdFast" min="2" max="100" value="12" /></label>
+              <label>장기 <input type="number" id="cfgMacdSlow" min="3" max="200" value="26" /></label>
+              <label>시그널 <input type="number" id="cfgMacdSignal" min="2" max="100" value="9" /></label>
+            </div>
+          </div>
+        </div>
+        <div class="chart-cfg-actions">
+          <button type="button" id="resetChartCfgBtn" class="btn btn-ghost btn-sm">기본값 복원</button>
+          <button type="button" id="applyChartCfgBtn" class="btn btn-primary btn-sm">지표 적용</button>
+        </div>
+      </div>
+
+      <!-- OHLCV Crosshair Legend -->
+      <div id="proOhlcvBar" class="ohlcv-bar"></div>
+
+      <div id="proChartLoading" class="article-loading hidden">
+        <div class="spinner"></div>
+        <span>봉 차트 데이터를 불러오는 중...</span>
+      </div>
+      <div id="proChartError" class="error-box hidden"></div>
+
+      <!-- Chart Panes -->
+      <div class="pro-panes-wrap">
+        <div id="proMainChart" class="pro-chart-pane"></div>
+
+        <div id="proRsiPane" class="pro-sub-pane hidden">
+          <div id="proRsiLabel" class="sub-pane-label">RSI (14)</div>
+          <div id="proRsiChart" class="pro-chart-pane"></div>
+        </div>
+
+        <div id="proStochPane" class="pro-sub-pane hidden">
+          <div id="proStochLabel" class="sub-pane-label">스토캐스틱 슬로 (14, 3, 3)</div>
+          <div id="proStochChart" class="pro-chart-pane"></div>
+        </div>
+
+        <div id="proMacdPane" class="pro-sub-pane hidden">
+          <div id="proMacdLabel" class="sub-pane-label">MACD (12, 26, 9)</div>
+          <div id="proMacdChart" class="pro-chart-pane"></div>
         </div>
       </div>
     </div>

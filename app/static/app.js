@@ -1447,6 +1447,31 @@
       });
     });
 
+    // Pro Candlestick Chart Modal (lazy-loaded on click so initial page load has 0 lag)
+    let chartScriptPromise = null;
+    function openProChart() {
+      const sym = state.currentSymbol;
+      const kr = state.stockData?.quote?.kr_name || "";
+      if (window.USStockProChart) {
+        window.USStockProChart.open(sym, kr);
+        return;
+      }
+      if (!chartScriptPromise) {
+        chartScriptPromise = new Promise((resolve, reject) => {
+          const s = document.createElement("script");
+          s.src = "/static/chart.js";
+          s.async = true;
+          s.onload = resolve;
+          s.onerror = reject;
+          document.head.appendChild(s);
+        });
+      }
+      chartScriptPromise
+        .then(() => window.USStockProChart && window.USStockProChart.open(sym, kr))
+        .catch(() => showToast("차트 모듈을 불러오지 못했습니다."));
+    }
+    $("openProChartBox").addEventListener("click", openProChart);
+
     // Article Reader Modal close
     $("closeArticleModalBtn").addEventListener("click", closeArticleModal);
     $("articleModalBackdrop").addEventListener("click", (e) => {
@@ -1454,6 +1479,7 @@
     });
     document.addEventListener("keydown", (e) => {
       if (e.key === "Escape") {
+        if (window.USStockProChart) window.USStockProChart.close();
         closeArticleModal();
         closeAlertModal();
         closeSettingsModal();

@@ -716,6 +716,257 @@ html, body {
   height: 54px;
 }
 
+.clickable-sparkline {
+  cursor: pointer;
+  transition: border-color 0.16s, background 0.16s, transform 0.14s;
+}
+
+.clickable-sparkline:hover {
+  border-color: var(--accent);
+  background: rgba(15, 23, 42, 0.85);
+  transform: translateY(-1px);
+}
+
+.expand-chart-pill {
+  font-size: 0.72rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  background: rgba(56, 189, 248, 0.14);
+  border: 1px solid rgba(56, 189, 248, 0.3);
+  padding: 2px 8px;
+  border-radius: 999px;
+}
+
+/* Pro Candlestick Chart Modal */
+.chart-modal-card {
+  max-width: 1120px;
+  max-height: 94vh;
+  padding: 18px 20px;
+}
+
+.chart-modal-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+  padding-right: 36px;
+  margin-bottom: 10px;
+}
+
+.chart-modal-title {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 800;
+}
+
+.chart-tf-group {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  flex-wrap: wrap;
+  background: #0b1120;
+  padding: 4px;
+  border-radius: 10px;
+  border: 1px solid var(--border);
+}
+
+.chart-tf-btn {
+  border: none;
+  background: transparent;
+  color: var(--text-muted);
+  font-size: 0.8rem;
+  font-weight: 700;
+  padding: 5px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.14s;
+}
+
+.chart-tf-btn:hover {
+  color: #fff;
+}
+
+.chart-tf-btn.active {
+  background: linear-gradient(135deg, #0ea5e9, #6366f1);
+  color: #fff;
+}
+
+.chart-ind-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 8px 10px;
+  background: rgba(11, 17, 32, 0.7);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  margin-bottom: 10px;
+}
+
+.ind-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.ind-group-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+}
+
+.ind-chip-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.ind-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.75);
+  color: var(--text-muted);
+  font-size: 0.76rem;
+  font-weight: 700;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.14s;
+}
+
+.ind-chip.active {
+  border-color: rgba(56, 189, 248, 0.55);
+  background: rgba(56, 189, 248, 0.15);
+  color: #f8fafc;
+}
+
+.ind-chip.cfg-btn {
+  color: #bae6fd;
+}
+
+.ind-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+}
+
+.chart-cfg-panel {
+  background: #0b1120;
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  padding: 12px 14px;
+  margin-bottom: 10px;
+}
+
+.chart-cfg-grid {
+  display: grid;
+  grid-template-columns: 1fr 1.4fr;
+  gap: 12px;
+}
+
+.cfg-title {
+  display: block;
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #7dd3fc;
+  margin-bottom: 6px;
+}
+
+.cfg-inputs-row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.cfg-inputs-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  font-size: 0.76rem;
+  color: var(--text-muted);
+}
+
+.cfg-inputs-row input {
+  width: 54px;
+  background: #131d33;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  color: #fff;
+  padding: 4px 6px;
+  font-size: 0.8rem;
+  text-align: center;
+}
+
+.chart-cfg-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+.ohlcv-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  font-size: 0.78rem;
+  color: var(--text-muted);
+  padding: 4px 6px 8px;
+  min-height: 26px;
+}
+
+.ohlcv-bar strong {
+  color: #f1f5f9;
+}
+
+.ohlcv-bar .up { color: #34d399; }
+.ohlcv-bar .down { color: #fb7185; }
+
+.pro-panes-wrap {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  background: #0b1120;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  overflow: hidden;
+  padding: 4px;
+}
+
+.pro-chart-pane {
+  width: 100%;
+}
+
+.pro-sub-pane {
+  border-top: 1px solid rgba(148, 163, 184, 0.14);
+  padding-top: 4px;
+}
+
+.sub-pane-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: #94a3b8;
+  padding: 2px 8px 4px;
+}
+
+@media (max-width: 768px) {
+  .chart-modal-card {
+    padding: 12px;
+    max-height: 96vh;
+  }
+  .chart-cfg-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
 .consensus-badge {
   font-size: 0.76rem;
   font-weight: 700;

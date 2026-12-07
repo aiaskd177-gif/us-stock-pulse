@@ -917,6 +917,197 @@ async def _fetch_yahoo_live_prepost(client: httpx.AsyncClient, symbol: str) -> d
     return {}
 
 
+_CHART_CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
+
+_TF_CONFIG: dict[str, tuple[str, str, bool]] = {
+    "5m": ("5d", "5m", True),
+    "15m": ("10d", "15m", True),
+    "60m": ("1mo", "60m", True),
+    "1d": ("2y", "1d", False),
+    "1wk": ("5y", "1wk", False),
+    "1mo": ("max", "1mo", False),
+    "1y": ("max", "1mo", False),  # Aggregated from monthly bars into yearly candles
+}
+
+
+def _aggregate_yearly_candles(monthly: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    by_year: dict[str, dict[str, Any]] = {}
+    for c in monthly:
+        yr = str(c["time"])[:4]
+        if yr not in by_year:
+            by_year[yr] = {
+                "time": f"{yr}-01-01",
+                "open": c["open"],
+                "high": c["high"],
+                "low": c["low"],
+                "close": c["close"],
+                "volume": c["volume"],
+            }
+        else:
+            b = by_year[yr]
+            b["high"] = max(b["high"], c["high"])
+            b["low"] = min(b["low"], c["low"])
+            b["close"] = c["close"]
+            b["volume"] += c["volume"]
+    return [by_year[y] for y in sorted(by_year.keys())]
+
+
+async def _fetch_naver_daily_ohlcv_fallback(client: httpx.AsyncClient, symbol: str, tf: str) -> list[dict[str, Any]]:
+    """Fallback OHLCV candles from Naver Foreign Stock API if Yahoo v8 is temporarily unavailable."""
+    if tf in ("5m", "15m", "60m"):
+        return []
+    reuters_code = ""
+    candidates = [f"{symbol}.O", f"{symbol}.N", f"{symbol}.A"]
+    if "-" in symbol:
+        u = symbol.replace("-", "_")
+        candidates = [f"{u}.N", f"{u}.O"] + candidates
+    for code in candidates:
+        try:
+            r = await client.get(f"https://api.stock.naver.com/stock/{quote_plus(code)}/basic", timeout=4.5)
+            if r.status_code == 200 and r.json().get("closePrice"):
+                reuters_code = r.json().get("reutersCode") or code
+                break
+        except Exception:
+            continue
+    if not reuters_code:
+        return []
+
+    period_type = "day" if tf == "1d" else "week" if tf == "1wk" else "month"
+    days_back = 730 if tf == "1d" else 1825 if tf == "1wk" else 7300
+    end_dt = datetime.now(timezone.utc) + timedelta(days=1)
+    start_dt = end_dt - timedelta(days=days_back)
+    url = (
+        f"https://api.stock.naver.com/chart/foreign/item/{quote_plus(reuters_code)}/{period_type}"
+        f"?startDateTime={start_dt.strftime('%Y%m%d')}0000&endDateTime={end_dt.strftime('%Y%m%d')}0000"
+    )
+    try:
+        resp = await client.get(url, timeout=7.0)
+        if resp.status_code != 200:
+            return []
+        rows = resp.json()
+        if not isinstance(rows, list):
+            return []
+        candles: list[dict[str, Any]] = []
+        seen_t: set[str] = set()
+        for row in rows:
+            ld = str(row.get("localDate") or "")
+            if len(ld) != 8:
+                continue
+            t_str = f"{ld[:4]}-{ld[4:6]}-{ld[6:8]}"
+            if t_str in seen_t:
+                continue
+            o = _safe_float(row.get("openPrice"))
+            h = _safe_float(row.get("highPrice"))
+            l = _safe_float(row.get("lowPrice"))
+            c = _safe_float(row.get("closePrice"))
+            v = _safe_float(row.get("accumulatedTradingVolume")) or 0.0
+            if None in (o, h, l, c):
+                continue
+            seen_t.add(t_str)
+            candles.append(
+                {
+                    "time": t_str,
+                    "open": round(o, 2),
+                    "high": round(h, 2),
+                    "low": round(l, 2),
+                    "close": round(c, 2),
+                    "volume": int(v),
+                }
+            )
+        candles.sort(key=lambda x: x["time"])
+        return _aggregate_yearly_candles(candles) if tf == "1y" else candles
+    except Exception:
+        return []
+
+
+async def fetch_ohlcv_candles(symbol: str, tf: str = "1d") -> dict[str, Any]:
+    """Fetch OHLCV candlestick series for intraday (5m/15m/60m), daily, weekly, monthly, and yearly charts."""
+    sym = re.sub(r"[^A-Za-z0-9.\-]", "", symbol.upper().strip())[:10]
+    if not sym:
+        raise ValueError("유효한 티커 심볼이 필요합니다.")
+    tf_key = tf if tf in _TF_CONFIG else "1d"
+    rng, iv, is_intraday = _TF_CONFIG[tf_key]
+
+    cache_key = f"{sym}:{tf_key}"
+    ttl = 45 if is_intraday else 300
+    now = time.time()
+    if cache_key in _CHART_CACHE:
+        cached_at, payload = _CHART_CACHE[cache_key]
+        if now - cached_at < ttl:
+            return payload
+
+    candles: list[dict[str, Any]] = []
+    source = "Yahoo Finance"
+    async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+        for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+            url = (
+                f"https://{host}/v8/finance/chart/{quote_plus(sym)}"
+                f"?range={rng}&interval={iv}&includePrePost={'true' if is_intraday else 'false'}"
+            )
+            try:
+                resp = await client.get(url, timeout=7.0)
+                if resp.status_code != 200:
+                    continue
+                res = ((resp.json().get("chart") or {}).get("result") or [None])[0]
+                if not res:
+                    continue
+                timestamps = res.get("timestamp") or []
+                q = ((res.get("indicators") or {}).get("quote") or [{}])[0]
+                opens = q.get("open") or []
+                highs = q.get("high") or []
+                lows = q.get("low") or []
+                closes = q.get("close") or []
+                vols = q.get("volume") or []
+
+                seen_keys: set[Any] = set()
+                for t, o, h, l, c, v in zip(timestamps, opens, highs, lows, closes, vols):
+                    fo, fh, fl, fc = _safe_float(o), _safe_float(h), _safe_float(l), _safe_float(c)
+                    if None in (fo, fh, fl, fc) or t is None:
+                        continue
+                    fv = int(_safe_float(v) or 0)
+                    if is_intraday:
+                        # Shift to KST (+9h) so Lightweight Charts X-axis labels match Korean user's clock
+                        t_key: Any = int(t) + 9 * 3600
+                    else:
+                        dt = datetime.fromtimestamp(int(t), tz=timezone.utc)
+                        t_key = dt.strftime("%Y-%m-%d")
+                    if t_key in seen_keys:
+                        continue
+                    seen_keys.add(t_key)
+                    candles.append(
+                        {
+                            "time": t_key,
+                            "open": round(fo, 2),
+                            "high": round(fh, 2),
+                            "low": round(fl, 2),
+                            "close": round(fc, 2),
+                            "volume": fv,
+                        }
+                    )
+                if candles:
+                    break
+            except Exception:
+                continue
+
+        if candles and tf_key == "1y":
+            candles = _aggregate_yearly_candles(candles)
+
+        if not candles:
+            candles = await _fetch_naver_daily_ohlcv_fallback(client, sym, tf_key)
+            source = "Naver Stock"
+
+    payload = {
+        "symbol": sym,
+        "tf": tf_key,
+        "intraday": is_intraday,
+        "source": source,
+        "candles": candles,
+    }
+    if candles:
+        _CHART_CACHE[cache_key] = (now, payload)
+    return payload
+
+
 async def fetch_live_quote(symbol: str) -> dict[str, Any]:
     """Ultra-fast live quote fetcher (regular + pre-market + after-hours) without heavy news/AI work."""
     sym = re.sub(r"[^A-Za-z0-9.\-]", "", symbol.upper().strip())[:10]

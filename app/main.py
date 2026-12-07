@@ -26,6 +26,7 @@ from app.services.article_reader import fetch_and_translate_article
 from app.services.notifier import send_briefing_notification, send_new_items_notification
 from app.services.stock_fetcher import (
     fetch_live_quote,
+    fetch_ohlcv_candles,
     fetch_stock_bundle,
     fetch_stock_overview,
     search_stocks,
@@ -148,6 +149,16 @@ async def server_info() -> dict[str, Any]:
 async def api_search(q: str = Query(default="", max_length=60)) -> dict[str, Any]:
     results = await search_stocks(q)
     return {"results": results}
+
+
+@app.get("/api/chart/{symbol}")
+async def api_chart(symbol: str, tf: str = Query(default="1d")) -> dict[str, Any]:
+    try:
+        return await fetch_ohlcv_candles(symbol, tf=tf)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"차트 데이터를 불러오지 못했습니다: {exc}") from exc
 
 
 @app.get("/api/quote/{symbol}")
