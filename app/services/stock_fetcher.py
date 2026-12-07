@@ -22,39 +22,151 @@ USER_AGENT = (
 )
 
 POPULAR_STOCKS: list[dict[str, str]] = [
+    # 빅테크 · 반도체 · AI · 소프트웨어
     {"symbol": "NVDA", "name": "NVIDIA Corporation", "kr": "엔비디아", "exchange": "NASDAQ"},
-    {"symbol": "TSLA", "name": "Tesla, Inc.", "kr": "테슬라", "exchange": "NASDAQ"},
     {"symbol": "AAPL", "name": "Apple Inc.", "kr": "애플", "exchange": "NASDAQ"},
     {"symbol": "MSFT", "name": "Microsoft Corporation", "kr": "마이크로소프트 마소", "exchange": "NASDAQ"},
     {"symbol": "AMZN", "name": "Amazon.com, Inc.", "kr": "아마존", "exchange": "NASDAQ"},
     {"symbol": "GOOGL", "name": "Alphabet Inc.", "kr": "구글 알파벳", "exchange": "NASDAQ"},
-    {"symbol": "META", "name": "Meta Platforms, Inc.", "kr": "메타 페이스북", "exchange": "NASDAQ"},
-    {"symbol": "PLTR", "name": "Palantir Technologies Inc.", "kr": "팔란티어", "exchange": "NASDAQ"},
-    {"symbol": "AMD", "name": "Advanced Micro Devices, Inc.", "kr": "AMD 에이엠디", "exchange": "NASDAQ"},
+    {"symbol": "META", "name": "Meta Platforms, Inc.", "kr": "메타 페이스북 페북", "exchange": "NASDAQ"},
+    {"symbol": "TSLA", "name": "Tesla, Inc.", "kr": "테슬라", "exchange": "NASDAQ"},
     {"symbol": "AVGO", "name": "Broadcom Inc.", "kr": "브로드컴", "exchange": "NASDAQ"},
+    {"symbol": "AMD", "name": "Advanced Micro Devices, Inc.", "kr": "AMD 에이엠디 암드", "exchange": "NASDAQ"},
+    {"symbol": "PLTR", "name": "Palantir Technologies Inc.", "kr": "팔란티어", "exchange": "NASDAQ"},
+    {"symbol": "ORCL", "name": "Oracle Corporation", "kr": "오라클", "exchange": "NYSE"},
     {"symbol": "NFLX", "name": "Netflix, Inc.", "kr": "넷플릭스", "exchange": "NASDAQ"},
-    {"symbol": "COIN", "name": "Coinbase Global, Inc.", "kr": "코인베이스", "exchange": "NASDAQ"},
-    {"symbol": "IONQ", "name": "IonQ, Inc.", "kr": "아이온큐 양자", "exchange": "NYSE"},
-    {"symbol": "SOFI", "name": "SoFi Technologies, Inc.", "kr": "소파이", "exchange": "NASDAQ"},
-    {"symbol": "MSTR", "name": "Strategy Inc.", "kr": "마이크로스트래티지 스트래티지", "exchange": "NASDAQ"},
-    {"symbol": "TSM", "name": "Taiwan Semiconductor Manufacturing", "kr": "TSMC 대만반도체", "exchange": "NYSE"},
-    {"symbol": "LLY", "name": "Eli Lilly and Company", "kr": "일라이릴리 릴리", "exchange": "NYSE"},
-    {"symbol": "COST", "name": "Costco Wholesale Corporation", "kr": "코스트코", "exchange": "NASDAQ"},
+    {"symbol": "CRM", "name": "Salesforce, Inc.", "kr": "세일즈포스", "exchange": "NYSE"},
+    {"symbol": "ADBE", "name": "Adobe Inc.", "kr": "어도비", "exchange": "NASDAQ"},
+    {"symbol": "CSCO", "name": "Cisco Systems, Inc.", "kr": "시스코", "exchange": "NASDAQ"},
+    {"symbol": "IBM", "name": "International Business Machines", "kr": "IBM 아이비엠", "exchange": "NYSE"},
     {"symbol": "INTC", "name": "Intel Corporation", "kr": "인텔", "exchange": "NASDAQ"},
     {"symbol": "QCOM", "name": "QUALCOMM Incorporated", "kr": "퀄컴", "exchange": "NASDAQ"},
-    {"symbol": "RKLB", "name": "Rocket Lab USA, Inc.", "kr": "로켓랩 우주", "exchange": "NASDAQ"},
-    {"symbol": "HOOD", "name": "Robinhood Markets, Inc.", "kr": "로빈후드", "exchange": "NASDAQ"},
-    {"symbol": "UBER", "name": "Uber Technologies, Inc.", "kr": "우버", "exchange": "NYSE"},
+    {"symbol": "TXN", "name": "Texas Instruments Incorporated", "kr": "텍사스인스트루먼트 텍사스인스트루먼츠", "exchange": "NASDAQ"},
+    {"symbol": "MU", "name": "Micron Technology, Inc.", "kr": "마이크론", "exchange": "NASDAQ"},
+    {"symbol": "AMAT", "name": "Applied Materials, Inc.", "kr": "어플라이드머티어리얼즈 어플라이드머티리얼즈", "exchange": "NASDAQ"},
+    {"symbol": "LRCX", "name": "Lam Research Corporation", "kr": "램리서치", "exchange": "NASDAQ"},
+    {"symbol": "KLAC", "name": "KLA Corporation", "kr": "KLA 케이엘에이", "exchange": "NASDAQ"},
+    {"symbol": "ADI", "name": "Analog Devices, Inc.", "kr": "아날로그디바이스", "exchange": "NASDAQ"},
+    {"symbol": "SNPS", "name": "Synopsys, Inc.", "kr": "시놉시스", "exchange": "NASDAQ"},
+    {"symbol": "CDNS", "name": "Cadence Design Systems, Inc.", "kr": "케이던스", "exchange": "NASDAQ"},
+    {"symbol": "INTU", "name": "Intuit Inc.", "kr": "인튜이트", "exchange": "NASDAQ"},
+    {"symbol": "NOW", "name": "ServiceNow, Inc.", "kr": "서비스나우", "exchange": "NYSE"},
+    {"symbol": "PANW", "name": "Palo Alto Networks, Inc.", "kr": "팔로알토 팔로알토네트웍스", "exchange": "NASDAQ"},
+    {"symbol": "CRWD", "name": "CrowdStrike Holdings, Inc.", "kr": "크라우드스트라이크", "exchange": "NASDAQ"},
+    {"symbol": "FTNT", "name": "Fortinet, Inc.", "kr": "포티넷", "exchange": "NASDAQ"},
+    {"symbol": "ANET", "name": "Arista Networks, Inc.", "kr": "아리스타 아리스타네트웍스", "exchange": "NYSE"},
+    {"symbol": "SNOW", "name": "Snowflake Inc.", "kr": "스노우플레이크", "exchange": "NYSE"},
+    {"symbol": "APP", "name": "AppLovin Corporation", "kr": "앱러빈", "exchange": "NASDAQ"},
     {"symbol": "ARM", "name": "Arm Holdings plc", "kr": "암 ARM", "exchange": "NASDAQ"},
-    {"symbol": "ORCL", "name": "Oracle Corporation", "kr": "오라클", "exchange": "NYSE"},
-    {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "kr": "S&P500 에스앤피", "exchange": "NYSEARCA"},
+    {"symbol": "TSM", "name": "Taiwan Semiconductor Manufacturing", "kr": "TSMC 티에스엠씨 대만반도체", "exchange": "NYSE"},
+    {"symbol": "ASML", "name": "ASML Holding N.V.", "kr": "ASML 에이에스엠엘", "exchange": "NASDAQ"},
+    {"symbol": "ACN", "name": "Accenture plc", "kr": "액센츄어 엑센츄어", "exchange": "NYSE"},
+    {"symbol": "UBER", "name": "Uber Technologies, Inc.", "kr": "우버", "exchange": "NYSE"},
+    {"symbol": "ABNB", "name": "Airbnb, Inc.", "kr": "에어비앤비", "exchange": "NASDAQ"},
+    {"symbol": "BKNG", "name": "Booking Holdings Inc.", "kr": "부킹홀딩스 부킹닷컴", "exchange": "NASDAQ"},
+    {"symbol": "SPOT", "name": "Spotify Technology S.A.", "kr": "스포티파이", "exchange": "NYSE"},
+    {"symbol": "SHOP", "name": "Shopify Inc.", "kr": "쇼피파이", "exchange": "NASDAQ"},
+    # 금융 · 결제 · 카드
+    {"symbol": "BRK-B", "name": "Berkshire Hathaway Inc.", "kr": "버크셔해서웨이 버크셔 워렌버핏", "exchange": "NYSE"},
+    {"symbol": "JPM", "name": "JPMorgan Chase & Co.", "kr": "JP모건 제이피모건 제이피모간", "exchange": "NYSE"},
+    {"symbol": "V", "name": "Visa Inc.", "kr": "비자 비자카드", "exchange": "NYSE"},
+    {"symbol": "MA", "name": "Mastercard Incorporated", "kr": "마스터카드 마스터", "exchange": "NYSE"},
+    {"symbol": "AXP", "name": "American Express Company", "kr": "아메리칸익스프레스 아멕스", "exchange": "NYSE"},
+    {"symbol": "BAC", "name": "Bank of America Corporation", "kr": "뱅크오브아메리카 보아 BOA", "exchange": "NYSE"},
+    {"symbol": "WFC", "name": "Wells Fargo & Company", "kr": "웰스파고", "exchange": "NYSE"},
+    {"symbol": "GS", "name": "The Goldman Sachs Group, Inc.", "kr": "골드만삭스 골드만", "exchange": "NYSE"},
+    {"symbol": "MS", "name": "Morgan Stanley", "kr": "모건스탠리 모간스탠리", "exchange": "NYSE"},
+    {"symbol": "C", "name": "Citigroup Inc.", "kr": "씨티그룹 시티그룹 씨티은행", "exchange": "NYSE"},
+    {"symbol": "BLK", "name": "BlackRock, Inc.", "kr": "블랙록", "exchange": "NYSE"},
+    {"symbol": "SCHW", "name": "The Charles Schwab Corporation", "kr": "찰스슈왑 슈왑", "exchange": "NYSE"},
+    {"symbol": "SPGI", "name": "S&P Global Inc.", "kr": "에스앤피글로벌 S&P글로벌", "exchange": "NYSE"},
+    {"symbol": "PYPL", "name": "PayPal Holdings, Inc.", "kr": "페이팔", "exchange": "NASDAQ"},
+    {"symbol": "COIN", "name": "Coinbase Global, Inc.", "kr": "코인베이스", "exchange": "NASDAQ"},
+    {"symbol": "HOOD", "name": "Robinhood Markets, Inc.", "kr": "로빈후드", "exchange": "NASDAQ"},
+    {"symbol": "SOFI", "name": "SoFi Technologies, Inc.", "kr": "소파이", "exchange": "NASDAQ"},
+    {"symbol": "MSTR", "name": "Strategy Inc.", "kr": "마이크로스트래티지 스트래티지", "exchange": "NASDAQ"},
+    # 필수소비재 · 임의소비재 · 유통 · 미디어
+    {"symbol": "KO", "name": "The Coca-Cola Company", "kr": "코카콜라 코크", "exchange": "NYSE"},
+    {"symbol": "PEP", "name": "PepsiCo, Inc.", "kr": "펩시코 펩시", "exchange": "NASDAQ"},
+    {"symbol": "PG", "name": "The Procter & Gamble Company", "kr": "프록터앤겜블 프록터앤갬블 피앤지 P&G", "exchange": "NYSE"},
+    {"symbol": "WMT", "name": "Walmart Inc.", "kr": "월마트", "exchange": "NYSE"},
+    {"symbol": "COST", "name": "Costco Wholesale Corporation", "kr": "코스트코", "exchange": "NASDAQ"},
+    {"symbol": "HD", "name": "The Home Depot, Inc.", "kr": "홈디포", "exchange": "NYSE"},
+    {"symbol": "LOW", "name": "Lowe's Companies, Inc.", "kr": "로우스 로우즈", "exchange": "NYSE"},
+    {"symbol": "TGT", "name": "Target Corporation", "kr": "타겟 타깃", "exchange": "NYSE"},
+    {"symbol": "MCD", "name": "McDonald's Corporation", "kr": "맥도날드 맥날", "exchange": "NYSE"},
+    {"symbol": "SBUX", "name": "Starbucks Corporation", "kr": "스타벅스 스벅", "exchange": "NASDAQ"},
+    {"symbol": "NKE", "name": "NIKE, Inc.", "kr": "나이키", "exchange": "NYSE"},
+    {"symbol": "DIS", "name": "The Walt Disney Company", "kr": "디즈니 월트디즈니", "exchange": "NYSE"},
+    {"symbol": "CMG", "name": "Chipotle Mexican Grill, Inc.", "kr": "치폴레 치포틀레", "exchange": "NYSE"},
+    {"symbol": "CL", "name": "Colgate-Palmolive Company", "kr": "콜게이트 콜게이트팜올리브", "exchange": "NYSE"},
+    {"symbol": "MDLZ", "name": "Mondelez International, Inc.", "kr": "몬델리즈", "exchange": "NASDAQ"},
+    {"symbol": "PM", "name": "Philip Morris International Inc.", "kr": "필립모리스", "exchange": "NYSE"},
+    {"symbol": "MO", "name": "Altria Group, Inc.", "kr": "알트리아", "exchange": "NYSE"},
+    {"symbol": "F", "name": "Ford Motor Company", "kr": "포드", "exchange": "NYSE"},
+    {"symbol": "GM", "name": "General Motors Company", "kr": "제너럴모터스 지엠 GM", "exchange": "NYSE"},
+    {"symbol": "MAR", "name": "Marriott International, Inc.", "kr": "메리어트", "exchange": "NASDAQ"},
+    {"symbol": "HLT", "name": "Hilton Worldwide Holdings Inc.", "kr": "힐튼", "exchange": "NYSE"},
+    {"symbol": "DAL", "name": "Delta Air Lines, Inc.", "kr": "델타항공 델타", "exchange": "NYSE"},
+    # 헬스케어 · 제약 · 바이오
+    {"symbol": "LLY", "name": "Eli Lilly and Company", "kr": "일라이릴리 릴리", "exchange": "NYSE"},
+    {"symbol": "UNH", "name": "UnitedHealth Group Incorporated", "kr": "유나이티드헬스 유나이티드헬스그룹", "exchange": "NYSE"},
+    {"symbol": "JNJ", "name": "Johnson & Johnson", "kr": "존슨앤존슨 존슨앤드존슨 J&J", "exchange": "NYSE"},
+    {"symbol": "ABBV", "name": "AbbVie Inc.", "kr": "애브비", "exchange": "NYSE"},
+    {"symbol": "MRK", "name": "Merck & Co., Inc.", "kr": "머크", "exchange": "NYSE"},
+    {"symbol": "PFE", "name": "Pfizer Inc.", "kr": "화이자", "exchange": "NYSE"},
+    {"symbol": "TMO", "name": "Thermo Fisher Scientific Inc.", "kr": "서모피셔 써모피셔", "exchange": "NYSE"},
+    {"symbol": "ABT", "name": "Abbott Laboratories", "kr": "애보트 애벗", "exchange": "NYSE"},
+    {"symbol": "DHR", "name": "Danaher Corporation", "kr": "다나허", "exchange": "NYSE"},
+    {"symbol": "ISRG", "name": "Intuitive Surgical, Inc.", "kr": "인튜이티브서지컬 인튜이티브", "exchange": "NASDAQ"},
+    {"symbol": "AMGN", "name": "Amgen Inc.", "kr": "암젠", "exchange": "NASDAQ"},
+    {"symbol": "GILD", "name": "Gilead Sciences, Inc.", "kr": "길리어드 길리어드사이언스", "exchange": "NASDAQ"},
+    {"symbol": "BMY", "name": "Bristol-Myers Squibb Company", "kr": "브리스톨마이어스 BMS", "exchange": "NYSE"},
+    {"symbol": "MRNA", "name": "Moderna, Inc.", "kr": "모더나", "exchange": "NASDAQ"},
+    # 산업재 · 방산 · 우주 · 에너지 · 통신 · 리츠
+    {"symbol": "XOM", "name": "Exxon Mobil Corporation", "kr": "엑슨모빌 엑손", "exchange": "NYSE"},
+    {"symbol": "CVX", "name": "Chevron Corporation", "kr": "셰브론 쉐브론", "exchange": "NYSE"},
+    {"symbol": "COP", "name": "ConocoPhillips", "kr": "코노코필립스", "exchange": "NYSE"},
+    {"symbol": "GE", "name": "GE Aerospace", "kr": "GE 지이 제너럴일렉트릭 GE에어로스페이스", "exchange": "NYSE"},
+    {"symbol": "GEV", "name": "GE Vernova Inc.", "kr": "GE버노바 버노바", "exchange": "NYSE"},
+    {"symbol": "CAT", "name": "Caterpillar Inc.", "kr": "캐터필러 캐터필라", "exchange": "NYSE"},
+    {"symbol": "BA", "name": "The Boeing Company", "kr": "보잉", "exchange": "NYSE"},
+    {"symbol": "LMT", "name": "Lockheed Martin Corporation", "kr": "록히드마틴 록히드", "exchange": "NYSE"},
+    {"symbol": "RTX", "name": "RTX Corporation", "kr": "RTX 레이시온 레이션", "exchange": "NYSE"},
+    {"symbol": "NOC", "name": "Northrop Grumman Corporation", "kr": "노스롭그루먼 노스럽그루먼", "exchange": "NYSE"},
+    {"symbol": "HON", "name": "Honeywell International Inc.", "kr": "허니웰", "exchange": "NASDAQ"},
+    {"symbol": "DE", "name": "Deere & Company", "kr": "디어 존디어", "exchange": "NYSE"},
+    {"symbol": "UPS", "name": "United Parcel Service, Inc.", "kr": "UPS 유피에스", "exchange": "NYSE"},
+    {"symbol": "FDX", "name": "FedEx Corporation", "kr": "페덱스", "exchange": "NYSE"},
+    {"symbol": "MMM", "name": "3M Company", "kr": "3M 쓰리엠", "exchange": "NYSE"},
+    {"symbol": "UNP", "name": "Union Pacific Corporation", "kr": "유니온퍼시픽", "exchange": "NYSE"},
+    {"symbol": "NEE", "name": "NextEra Energy, Inc.", "kr": "넥스트에라 넥스트에라에너지", "exchange": "NYSE"},
+    {"symbol": "CEG", "name": "Constellation Energy Corporation", "kr": "콘스텔레이션에너지 콘스텔레이션", "exchange": "NASDAQ"},
+    {"symbol": "VST", "name": "Vistra Corp.", "kr": "비스트라 비스트라에너지", "exchange": "NYSE"},
+    {"symbol": "T", "name": "AT&T Inc.", "kr": "AT&T 에이티앤티", "exchange": "NYSE"},
+    {"symbol": "VZ", "name": "Verizon Communications Inc.", "kr": "버라이즌", "exchange": "NYSE"},
+    {"symbol": "TMUS", "name": "T-Mobile US, Inc.", "kr": "티모바일 T모바일", "exchange": "NASDAQ"},
+    {"symbol": "O", "name": "Realty Income Corporation", "kr": "리얼티인컴", "exchange": "NYSE"},
+    {"symbol": "AMT", "name": "American Tower Corporation", "kr": "아메리칸타워", "exchange": "NYSE"},
+    {"symbol": "IONQ", "name": "IonQ, Inc.", "kr": "아이온큐 양자", "exchange": "NYSE"},
+    {"symbol": "RKLB", "name": "Rocket Lab USA, Inc.", "kr": "로켓랩 우주", "exchange": "NASDAQ"},
+    # 대표 ETF
+    {"symbol": "SPY", "name": "SPDR S&P 500 ETF Trust", "kr": "S&P500 에스앤피 스파이", "exchange": "NYSEARCA"},
+    {"symbol": "VOO", "name": "Vanguard S&P 500 ETF", "kr": "VOO 뱅가드S&P500 부", "exchange": "NYSEARCA"},
     {"symbol": "QQQ", "name": "Invesco QQQ Trust", "kr": "나스닥100 큐큐큐", "exchange": "NASDAQ"},
+    {"symbol": "SCHD", "name": "Schwab U.S. Dividend Equity ETF", "kr": "슈드 SCHD 미국배당", "exchange": "NYSEARCA"},
+    {"symbol": "TQQQ", "name": "ProShares UltraPro QQQ", "kr": "티큐큐큐 티큐 나스닥3배", "exchange": "NASDAQ"},
+    {"symbol": "SOXL", "name": "Direxion Daily Semiconductor Bull 3X", "kr": "속슬 반도체3배", "exchange": "NYSEARCA"},
+    {"symbol": "JEPI", "name": "JPMorgan Equity Premium Income ETF", "kr": "제피 JEPI", "exchange": "NYSEARCA"},
 ]
 
 _KR_NAME_BY_SYMBOL = {item["symbol"]: item["kr"].split()[0] for item in POPULAR_STOCKS}
 
 _CACHE: dict[str, tuple[float, dict[str, Any]]] = {}
 CACHE_TTL_SECONDS = 180
+
+_SEARCH_CACHE: dict[str, tuple[float, list[dict[str, str]]]] = {}
+SEARCH_CACHE_TTL_SECONDS = 600
 
 _APEWISDOM_CACHE: tuple[float, dict[str, dict[str, Any]]] = (0.0, {})
 APEWISDOM_TTL_SECONDS = 600
@@ -1055,6 +1167,107 @@ async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> dict[s
     return payload
 
 
+def _norm_search(text: str) -> str:
+    return re.sub(r"[\s\-_.'&]+", "", (text or "").lower())
+
+
+def _normalize_us_symbol(code: str) -> str:
+    # e.g. "BRK B" -> "BRK-B", "BRK.B" -> "BRK-B"
+    s = re.sub(r"\s+", "-", (code or "").strip().upper())
+    if re.fullmatch(r"[A-Z]{1,4}\.[A-B]", s):
+        s = s.replace(".", "-")
+    return s
+
+
+async def _search_naver_us_stocks(client: httpx.AsyncClient, query: str) -> list[dict[str, str]]:
+    """Query Naver Stock Autocomplete (covers all S&P 500 & thousands of US stocks in Korean)."""
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    queries = [query]
+    # Handle Korean compound names like "프록터앤겜블" / "존슨앤존슨" by also checking the first word
+    if re.search(r"[가-힣]", query):
+        m = re.split(r"앤드|앤|\s+", query)
+        if len(m) >= 2 and len(m[0]) >= 2 and m[0] != query:
+            queries.append(m[0])
+
+    for q in queries:
+        try:
+            url = f"https://ac.stock.naver.com/ac?q={quote_plus(q)}&target=stock"
+            resp = await client.get(url, timeout=4.5)
+            if resp.status_code != 200:
+                continue
+            for item in resp.json().get("items") or []:
+                if (item.get("nationCode") or "").upper() != "USA":
+                    continue
+                sym = _normalize_us_symbol(item.get("code") or "")
+                if not sym or sym in seen:
+                    continue
+                kr_name = (item.get("name") or "").strip()
+                exch = (item.get("typeCode") or "US").upper()
+                results.append(
+                    {
+                        "symbol": sym,
+                        "name": kr_name or sym,
+                        "kr": kr_name,
+                        "exchange": exch,
+                    }
+                )
+                seen.add(sym)
+        except Exception:
+            continue
+        if len(results) >= 6:
+            break
+    return results
+
+
+async def _search_yahoo_us_stocks(client: httpx.AsyncClient, query: str) -> list[dict[str, str]]:
+    results: list[dict[str, str]] = []
+    seen: set[str] = set()
+    try:
+        url = f"https://query2.finance.yahoo.com/v1/finance/search?q={quote_plus(query)}&quotesCount=10&newsCount=0"
+        resp = await client.get(url, timeout=4.5)
+        if resp.status_code != 200:
+            return []
+        for item in resp.json().get("quotes") or []:
+            sym = _normalize_us_symbol(item.get("symbol") or "")
+            qtype = (item.get("quoteType") or "").upper()
+            exch = item.get("exchDisp") or item.get("exchange") or ""
+            if not sym or sym in seen:
+                continue
+            if qtype not in ("EQUITY", "ETF"):
+                continue
+            # Exclude non-US listings (e.g., .KS, .NS, .TO, .F, .BA, .L)
+            if "." in sym:
+                continue
+            results.append(
+                {
+                    "symbol": sym,
+                    "name": item.get("shortname") or item.get("longname") or sym,
+                    "kr": _KR_NAME_BY_SYMBOL.get(sym, ""),
+                    "exchange": exch,
+                }
+            )
+            seen.add(sym)
+    except Exception:
+        pass
+    return results
+
+
+async def _infer_en_from_korean_query(client: httpx.AsyncClient, query: str) -> str:
+    try:
+        url = f"https://clients5.google.com/translate_a/t?client=dict-chrome-ex&sl=ko&tl=en&q={quote_plus(query)}"
+        resp = await client.get(url, timeout=4.0)
+        if resp.status_code == 200:
+            data = resp.json()
+            if isinstance(data, list) and data:
+                en = (data[0][0] if isinstance(data[0], list) else str(data[0])).strip()
+                if en and re.search(r"[A-Za-z]", en):
+                    return en
+    except Exception:
+        pass
+    return ""
+
+
 async def search_stocks(query: str) -> list[dict[str, str]]:
     q = query.strip()
     if not q:
@@ -1068,51 +1281,87 @@ async def search_stocks(query: str) -> list[dict[str, str]]:
             for s in POPULAR_STOCKS[:10]
         ]
 
+    cache_key = q.lower()
+    now = time.time()
+    if cache_key in _SEARCH_CACHE:
+        cached_at, cached_res = _SEARCH_CACHE[cache_key]
+        if now - cached_at < SEARCH_CACHE_TTL_SECONDS:
+            return cached_res
+
     q_low = q.lower()
-    local_matches: list[dict[str, str]] = []
+    q_norm = _norm_search(q)
+    has_korean = bool(re.search(r"[가-힣]", q))
+
+    # Layer 1: Built-in curated S&P 500 / popular US stock Korean dictionary (space/punctuation insensitive)
+    exact_matches: list[dict[str, str]] = []
+    partial_matches: list[dict[str, str]] = []
     seen: set[str] = set()
     for s in POPULAR_STOCKS:
-        if (
-            q_low in s["symbol"].lower()
+        sym = s["symbol"]
+        kr_tokens = s["kr"].split()
+        kr_norm_all = _norm_search(s["kr"])
+        name_norm = _norm_search(s["name"])
+        sym_norm = _norm_search(sym)
+
+        is_exact = (
+            q_norm == sym_norm
+            or any(q_norm == _norm_search(tok) for tok in kr_tokens)
+        )
+        is_partial = (
+            q_norm in sym_norm
+            or q_norm in kr_norm_all
+            or q_norm in name_norm
             or q_low in s["name"].lower()
-            or q_low in s["kr"].lower()
-        ):
-            local_matches.append(
-                {
-                    "symbol": s["symbol"],
-                    "name": s["name"],
-                    "kr": s["kr"].split()[0],
-                    "exchange": s["exchange"],
-                }
-            )
-            seen.add(s["symbol"])
+        )
+        if is_exact or is_partial:
+            entry = {
+                "symbol": sym,
+                "name": s["name"],
+                "kr": kr_tokens[0],
+                "exchange": s["exchange"],
+            }
+            if is_exact:
+                exact_matches.append(entry)
+            else:
+                partial_matches.append(entry)
+            seen.add(sym)
 
-    if re.search(r"[A-Za-z0-9]", q):
-        try:
-            async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, timeout=5.0) as client:
-                url = f"https://query2.finance.yahoo.com/v1/finance/search?q={quote_plus(q)}&quotesCount=10&newsCount=0"
-                resp = await client.get(url)
-                if resp.status_code == 200:
-                    for item in resp.json().get("quotes") or []:
-                        sym = (item.get("symbol") or "").upper()
-                        qtype = (item.get("quoteType") or "").upper()
-                        exch = item.get("exchDisp") or item.get("exchange") or ""
-                        if not sym or sym in seen:
-                            continue
-                        if qtype not in ("EQUITY", "ETF"):
-                            continue
-                        if "." in sym and not sym.endswith((".A", ".B")):
-                            continue
-                        local_matches.append(
-                            {
-                                "symbol": sym,
-                                "name": item.get("shortname") or item.get("longname") or sym,
-                                "kr": _KR_NAME_BY_SYMBOL.get(sym, ""),
-                                "exchange": exch,
-                            }
-                        )
-                        seen.add(sym)
-        except Exception:
-            pass
+    merged = exact_matches + partial_matches
 
-    return local_matches[:10]
+    # Layer 2 & 3: Live Naver US Stock Korean Autocomplete + Yahoo Finance (+ Korean->English inference)
+    async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+        tasks = [_search_naver_us_stocks(client, q)]
+        if re.search(r"[A-Za-z0-9]", q):
+            tasks.append(_search_yahoo_us_stocks(client, q))
+        else:
+            tasks.append(asyncio.sleep(0, result=[]))
+
+        if has_korean and len(merged) < 4:
+            tasks.append(_infer_en_from_korean_query(client, q))
+        else:
+            tasks.append(asyncio.sleep(0, result=""))
+
+        naver_res, yahoo_res, inferred_en = await asyncio.gather(*tasks)
+
+        inferred_yahoo: list[dict[str, str]] = []
+        if inferred_en and isinstance(inferred_en, str):
+            inferred_yahoo = await _search_yahoo_us_stocks(client, inferred_en)
+
+    # Merge remote results without duplicates, enriching Korean name if available
+    by_symbol: dict[str, dict[str, str]] = {item["symbol"]: item for item in merged}
+    for group in (naver_res, yahoo_res, inferred_yahoo):
+        for item in group:
+            sym = item["symbol"]
+            if sym in by_symbol:
+                # Prefer real English company name over duplicated Korean name if Yahoo provided it
+                if item.get("name") and re.search(r"[A-Za-z]", item["name"]) and not re.search(r"[A-Za-z]", by_symbol[sym].get("name", "")):
+                    by_symbol[sym]["name"] = item["name"]
+                if item.get("kr") and not by_symbol[sym].get("kr"):
+                    by_symbol[sym]["kr"] = item["kr"]
+                continue
+            by_symbol[sym] = item
+            merged.append(item)
+
+    final_results = merged[:10]
+    _SEARCH_CACHE[cache_key] = (now, final_results)
+    return final_results
