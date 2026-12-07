@@ -587,6 +587,30 @@ async def _fetch_naver_stock(client: httpx.AsyncClient, symbol: str) -> dict[str
             change_pct = -change_pct
 
     prev_close = round(price - change, 2) if (price is not None and change is not None) else None
+    market_status = str(basic.get("marketStatus") or "").upper()  # OPEN | CLOSE
+
+    # Parse extended hours (Pre-market / After-market)
+    extended: dict[str, Any] | None = None
+    over = basic.get("overMarketPriceInfo")
+    if isinstance(over, dict) and over.get("overPrice"):
+        over_price = _safe_float(over.get("overPriceRaw") or over.get("overPrice"))
+        over_chg = _safe_float(over.get("compareToPreviousClosePriceRaw") or over.get("compareToPreviousClosePrice"))
+        over_pct = _safe_float(over.get("fluctuationsRatioRaw") or over.get("fluctuationsRatio"))
+        over_cmp = str((over.get("compareToPreviousPrice") or {}).get("code") or "")
+        if over_cmp in ("4", "5"):
+            if over_chg is not None and over_chg > 0:
+                over_chg = -over_chg
+            if over_pct is not None and over_pct > 0:
+                over_pct = -over_pct
+        if over_price is not None:
+            extended = {
+                "session": str(over.get("tradingSessionType") or "").upper(),  # PRE_MARKET | AFTER_MARKET
+                "status": str(over.get("overMarketStatus") or "").upper(),     # OPEN | CLOSE
+                "price": round(over_price, 2),
+                "change": round(over_chg, 2) if over_chg is not None else None,
+                "change_pct": round(over_pct, 2) if over_pct is not None else None,
+                "traded_at": over.get("localTradedAt") or "",
+            }
 
     sparkline: list[dict[str, Any]] = []
     if reuters_code:
@@ -615,10 +639,172 @@ async def _fetch_naver_stock(client: httpx.AsyncClient, symbol: str) -> dict[str
         "previous_close": prev_close,
         "change": round(change, 2) if change is not None else None,
         "change_pct": round(change_pct, 2) if change_pct is not None else None,
+        "market_status": market_status,
+        "extended": extended,
+        "traded_at": basic.get("localTradedAt") or "",
         "kr_name": basic.get("stockName") or "",
         "name": basic.get("stockNameEng") or "",
         "sparkline": sparkline,
     }
+
+
+def _compute_session_state(market_status: str, extended: dict[str, Any] | None) -> str:
+    if market_status == "OPEN":
+        return "regular"
+    if extended and extended.get("status") == "OPEN":
+        sess = extended.get("session", "")
+        if "PRE" in sess:
+            return "pre"
+        if "AFTER" in sess or "POST" in sess:
+            return "after"
+    return "closed"
+
+
+async def _fetch_yahoo_live_prepost(client: httpx.AsyncClient, symbol: str) -> dict[str, Any]:
+    """Fallback live regular + pre/after-hours quote from Yahoo v8 chart (includePrePost=true)."""
+    for host in ("query1.finance.yahoo.com", "query2.finance.yahoo.com"):
+        url = f"https://{host}/v8/finance/chart/{quote_plus(symbol)}?range=1d&interval=1m&includePrePost=true"
+        try:
+            resp = await client.get(url, timeout=5.0)
+            if resp.status_code != 200:
+                continue
+            res = ((resp.json().get("chart") or {}).get("result") or [None])[0]
+            if not res:
+                continue
+            meta = res.get("meta") or {}
+            reg_price = _safe_float(meta.get("regularMarketPrice"))
+            prev_close = _safe_float(meta.get("chartPreviousClose") or meta.get("previousClose"))
+            change = round(reg_price - prev_close, 2) if (reg_price is not None and prev_close) else None
+            change_pct = round(((reg_price - prev_close) / prev_close) * 100, 2) if (reg_price is not None and prev_close) else None
+
+            periods = meta.get("currentTradingPeriod") or {}
+            now_ts = time.time()
+            pre_p = periods.get("pre") or {}
+            reg_p = periods.get("regular") or {}
+            post_p = periods.get("post") or {}
+
+            in_pre = pre_p.get("start", 0) <= now_ts <= pre_p.get("end", 0)
+            in_reg = reg_p.get("start", 0) <= now_ts <= reg_p.get("end", 0)
+            in_post = post_p.get("start", 0) <= now_ts <= post_p.get("end", 0)
+
+            closes = (((res.get("indicators") or {}).get("quote") or [{}])[0]).get("close") or []
+            timestamps = res.get("timestamp") or []
+            last_ext_price = None
+            last_ext_ts = None
+            for t, c in reversed(list(zip(timestamps, closes))):
+                fc = _safe_float(c)
+                if fc is not None:
+                    last_ext_price = round(fc, 2)
+                    last_ext_ts = t
+                    break
+
+            market_status = "OPEN" if in_reg else "CLOSE"
+            extended = None
+            if not in_reg and last_ext_price is not None and reg_price is not None:
+                sess = "PRE_MARKET" if in_pre else "AFTER_MARKET"
+                ext_status = "OPEN" if (in_pre or in_post) else "CLOSE"
+                ext_chg = round(last_ext_price - reg_price, 2)
+                ext_pct = round((ext_chg / reg_price) * 100, 2) if reg_price else None
+                extended = {
+                    "session": sess,
+                    "status": ext_status,
+                    "price": last_ext_price,
+                    "change": ext_chg,
+                    "change_pct": ext_pct,
+                    "traded_at": datetime.fromtimestamp(last_ext_ts, tz=timezone.utc).isoformat() if last_ext_ts else "",
+                }
+
+            return {
+                "price": round(reg_price, 2) if reg_price is not None else None,
+                "previous_close": round(prev_close, 2) if prev_close is not None else None,
+                "change": change,
+                "change_pct": change_pct,
+                "market_status": market_status,
+                "extended": extended,
+                "session_state": _compute_session_state(market_status, extended),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            }
+        except Exception:
+            continue
+    return {}
+
+
+async def fetch_live_quote(symbol: str) -> dict[str, Any]:
+    """Ultra-fast live quote fetcher (regular + pre-market + after-hours) without heavy news/AI work."""
+    sym = re.sub(r"[^A-Za-z0-9.\-]", "", symbol.upper().strip())[:10]
+    if not sym:
+        raise ValueError("유효한 티커 심볼이 필요합니다.")
+
+    async with httpx.AsyncClient(headers={"User-Agent": USER_AGENT}, follow_redirects=True) as client:
+        # Try Naver Foreign Stock basic (skip chart for maximum speed)
+        reuters_candidates = [f"{sym}.O", f"{sym}.N", f"{sym}.A"]
+        if "-" in sym:
+            u = sym.replace("-", "_")
+            reuters_candidates = [f"{u}.N", f"{u}.O", f"{sym}.N"] + reuters_candidates
+
+        naver_quote: dict[str, Any] = {}
+        for code in reuters_candidates:
+            try:
+                resp = await client.get(f"https://api.stock.naver.com/stock/{quote_plus(code)}/basic", timeout=4.5)
+                if resp.status_code == 200:
+                    basic = resp.json()
+                    if basic and basic.get("closePrice"):
+                        price = _safe_float(basic.get("closePrice"))
+                        change = _safe_float(basic.get("compareToPreviousClosePrice"))
+                        change_pct = _safe_float(basic.get("fluctuationsRatio"))
+                        cmp_code = str((basic.get("compareToPreviousPrice") or {}).get("code") or "")
+                        if cmp_code in ("4", "5"):
+                            if change is not None and change > 0:
+                                change = -change
+                            if change_pct is not None and change_pct > 0:
+                                change_pct = -change_pct
+                        market_status = str(basic.get("marketStatus") or "").upper()
+                        extended = None
+                        over = basic.get("overMarketPriceInfo")
+                        if isinstance(over, dict) and over.get("overPrice"):
+                            over_price = _safe_float(over.get("overPriceRaw") or over.get("overPrice"))
+                            over_chg = _safe_float(over.get("compareToPreviousClosePriceRaw") or over.get("compareToPreviousClosePrice"))
+                            over_pct = _safe_float(over.get("fluctuationsRatioRaw") or over.get("fluctuationsRatio"))
+                            over_cmp = str((over.get("compareToPreviousPrice") or {}).get("code") or "")
+                            if over_cmp in ("4", "5"):
+                                if over_chg is not None and over_chg > 0:
+                                    over_chg = -over_chg
+                                if over_pct is not None and over_pct > 0:
+                                    over_pct = -over_pct
+                            if over_price is not None:
+                                extended = {
+                                    "session": str(over.get("tradingSessionType") or "").upper(),
+                                    "status": str(over.get("overMarketStatus") or "").upper(),
+                                    "price": round(over_price, 2),
+                                    "change": round(over_chg, 2) if over_chg is not None else None,
+                                    "change_pct": round(over_pct, 2) if over_pct is not None else None,
+                                    "traded_at": over.get("localTradedAt") or "",
+                                }
+                        naver_quote = {
+                            "symbol": sym,
+                            "price": round(price, 2) if price is not None else None,
+                            "previous_close": round(price - change, 2) if (price is not None and change is not None) else None,
+                            "change": round(change, 2) if change is not None else None,
+                            "change_pct": round(change_pct, 2) if change_pct is not None else None,
+                            "market_status": market_status,
+                            "extended": extended,
+                            "session_state": _compute_session_state(market_status, extended),
+                            "updated_at": datetime.now(timezone.utc).isoformat(),
+                        }
+                        break
+            except Exception:
+                continue
+
+        if naver_quote:
+            return naver_quote
+
+        # Fallback: Yahoo v8 live pre/post chart
+        yf_live = await _fetch_yahoo_live_prepost(client, sym)
+        if yf_live:
+            yf_live["symbol"] = sym
+            return yf_live
+
+    return {"symbol": sym, "price": None, "session_state": "closed", "updated_at": datetime.now(timezone.utc).isoformat()}
 
 
 async def _fetch_yahoo_chart_v8(client: httpx.AsyncClient, symbol: str) -> dict[str, Any]:
@@ -1139,6 +1325,26 @@ async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> dict[s
             quote["week52_low"] = fallback["week52_low"]
         if not quote.get("sector") and fallback.get("sector"):
             quote["sector"] = fallback["sector"]
+        if not quote.get("market_status") and fallback.get("market_status"):
+            quote["market_status"] = fallback["market_status"]
+        if not quote.get("extended") and fallback.get("extended"):
+            quote["extended"] = fallback["extended"]
+
+    # Always prefer Naver live regular price if regular market is currently OPEN
+    if naver_data and naver_data.get("price") is not None:
+        if naver_data.get("market_status") == "OPEN" or quote.get("price") is None:
+            quote["price"] = naver_data["price"]
+            quote["change"] = naver_data.get("change")
+            quote["change_pct"] = naver_data.get("change_pct")
+        if naver_data.get("extended"):
+            quote["extended"] = naver_data["extended"]
+        if naver_data.get("market_status"):
+            quote["market_status"] = naver_data["market_status"]
+
+    quote["session_state"] = _compute_session_state(
+        quote.get("market_status") or "",
+        quote.get("extended"),
+    )
 
     # Merge news (mix native Korean + US financial news)
     news_items = _dedupe_items(kr_news_rss[:4] + yf_data["yf_news"] + news_rss, limit=10)

@@ -24,6 +24,10 @@
     selectedChannel: "discord",
     selectedAlertSymbols: new Set(["NVDA", "TSLA", "AAPL"]),
     searchTimer: null,
+    liveAutoRefresh: true,
+    liveTimer: null,
+    lastRegularPrice: null,
+    lastExtendedPrice: null,
   };
 
   const $ = (id) => document.getElementById(id);
@@ -333,6 +337,105 @@
     }
   }
 
+  function triggerTickFlash(el, prevVal, nextVal) {
+    if (prevVal == null || nextVal == null || prevVal === nextVal) return;
+    el.classList.remove("tick-flash-up", "tick-flash-down");
+    void el.offsetWidth;
+    el.classList.add(nextVal > prevVal ? "tick-flash-up" : "tick-flash-down");
+  }
+
+  function renderPriceSection(q) {
+    const sess = q.session_state || "closed";
+    const badge = $("sessionBadge");
+    const badgeText = $("sessionBadgeText");
+    badge.className = `session-badge ${sess}`;
+    if (sess === "regular") badgeText.textContent = "본장 실시간";
+    else if (sess === "pre") badgeText.textContent = "프리마켓 실시간";
+    else if (sess === "after") badgeText.textContent = "애프터마켓 실시간";
+    else badgeText.textContent = "장 마감 (종가)";
+
+    $("regularLabel").textContent = sess === "regular" ? "본장 실시간" : "본장 종가";
+
+    const priceEl = $("heroPrice");
+    priceEl.textContent =
+      q.price != null
+        ? `$${Number(q.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`
+        : "시세 없음";
+    triggerTickFlash(priceEl, state.lastRegularPrice, q.price);
+    state.lastRegularPrice = q.price;
+
+    const chEl = $("heroChange");
+    if (q.change != null && q.change_pct != null) {
+      const sign = q.change >= 0 ? "+" : "";
+      chEl.textContent = `${sign}${Number(q.change).toFixed(2)} (${sign}${Number(q.change_pct).toFixed(2)}%)`;
+      chEl.className = `price-change ${q.change >= 0 ? "up" : "down"}`;
+    } else {
+      chEl.textContent = "-";
+      chEl.className = "price-change";
+    }
+
+    // Extended hours (Pre-market / After-hours)
+    const ext = q.extended;
+    const extRow = $("extendedPriceRow");
+    if (ext && ext.price != null) {
+      const isPre = (ext.session || "").includes("PRE");
+      const isOpen = ext.status === "OPEN";
+      $("extendedLabel").textContent = isPre
+        ? isOpen ? "🌅 프리마켓 실시간" : "🌅 프리장 마감"
+        : isOpen ? "🌙 애프터마켓 실시간" : "🌙 애프터장 마감";
+
+      const extPriceEl = $("extendedPrice");
+      extPriceEl.textContent = `$${Number(ext.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}`;
+      triggerTickFlash(extPriceEl, state.lastExtendedPrice, ext.price);
+      state.lastExtendedPrice = ext.price;
+
+      const extChEl = $("extendedChange");
+      if (ext.change != null && ext.change_pct != null) {
+        const sign = ext.change >= 0 ? "+" : "";
+        extChEl.textContent = `${sign}${Number(ext.change).toFixed(2)} (${sign}${Number(ext.change_pct).toFixed(2)}%)`;
+        extChEl.className = `extended-change ${ext.change >= 0 ? "up" : "down"}`;
+      } else {
+        extChEl.textContent = "";
+        extChEl.className = "extended-change";
+      }
+      extRow.classList.remove("hidden");
+    } else {
+      extRow.classList.add("hidden");
+      state.lastExtendedPrice = null;
+    }
+  }
+
+  async function pollLiveQuote() {
+    if (!state.liveAutoRefresh || document.visibilityState !== "visible") return;
+    const sym = state.currentSymbol;
+    if (!sym || !state.stockData) return;
+    try {
+      const live = await apiFetch(`/api/quote/${encodeURIComponent(sym)}`);
+      if (live.symbol !== state.currentSymbol) return;
+      if (live.price != null) {
+        state.stockData.quote = {
+          ...state.stockData.quote,
+          price: live.price,
+          previous_close: live.previous_close ?? state.stockData.quote.previous_close,
+          change: live.change ?? state.stockData.quote.change,
+          change_pct: live.change_pct ?? state.stockData.quote.change_pct,
+          market_status: live.market_status || state.stockData.quote.market_status,
+          extended: live.extended || state.stockData.quote.extended,
+          session_state: live.session_state || state.stockData.quote.session_state,
+        };
+        renderPriceSection(state.stockData.quote);
+        const t = new Date();
+        $("lastUpdated").textContent = `실시간 시세: ${t.toLocaleTimeString("ko-KR", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+      }
+    } catch (_) {}
+  }
+
+  function startLivePolling() {
+    clearInterval(state.liveTimer);
+    if (!state.liveAutoRefresh) return;
+    state.liveTimer = setInterval(pollLiveQuote, 10000);
+  }
+
   function renderStock(data) {
     const q = data.quote || {};
     $("stockHero").classList.remove("hidden");
@@ -354,17 +457,11 @@
     }
     $("heroCompany").textContent = q.name || data.symbol;
 
-    // Price
-    $("heroPrice").textContent = q.price != null ? `$${Number(q.price).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 })}` : "시세 없음";
-    const chEl = $("heroChange");
-    if (q.change != null && q.change_pct != null) {
-      const sign = q.change >= 0 ? "+" : "";
-      chEl.textContent = `${sign}${q.change.toFixed(2)} (${sign}${q.change_pct.toFixed(2)}%)`;
-      chEl.className = `price-change ${q.change >= 0 ? "up" : "down"}`;
-    } else {
-      chEl.textContent = "-";
-      chEl.className = "price-change";
-    }
+    // Price + Pre/After-hours Live section
+    state.lastRegularPrice = null;
+    state.lastExtendedPrice = null;
+    renderPriceSection(q);
+    startLivePolling();
 
     const metaParts = [];
     const capText = formatMarketCap(q.market_cap);
@@ -765,6 +862,25 @@
     $("toggleWatchBtn").addEventListener("click", toggleWatchlistCurrent);
     $("refreshBtn").addEventListener("click", () => loadStock(state.currentSymbol, true));
     $("sendNowBtn").addEventListener("click", sendBriefingNow);
+    $("liveToggleBtn").addEventListener("click", () => {
+      state.liveAutoRefresh = !state.liveAutoRefresh;
+      const btn = $("liveToggleBtn");
+      btn.classList.toggle("active", state.liveAutoRefresh);
+      btn.textContent = state.liveAutoRefresh ? "⚡ 실시간 ON" : "⏸ 실시간 OFF";
+      if (state.liveAutoRefresh) {
+        pollLiveQuote();
+        startLivePolling();
+        showToast("실시간 시세 자동 갱신(10초)을 켰습니다.");
+      } else {
+        clearInterval(state.liveTimer);
+        showToast("실시간 시세 자동 갱신을 일시정지했습니다.");
+      }
+    });
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "visible" && state.liveAutoRefresh) {
+        pollLiveQuote();
+      }
+    });
 
     // Tabs
     document.querySelectorAll(".tab-btn").forEach((btn) => {

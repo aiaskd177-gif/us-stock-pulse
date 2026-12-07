@@ -509,8 +509,139 @@ html, body {
 .price-main-row {
   display: flex;
   align-items: baseline;
-  gap: 10px;
+  gap: 8px;
   flex-wrap: wrap;
+}
+
+.live-status-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.session-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.76rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  background: rgba(148, 163, 184, 0.14);
+  color: #cbd5e1;
+}
+
+.session-badge.regular {
+  background: rgba(16, 185, 129, 0.16);
+  color: #34d399;
+}
+
+.session-badge.pre {
+  background: rgba(245, 158, 11, 0.18);
+  color: #fcd34d;
+}
+
+.session-badge.after {
+  background: rgba(168, 85, 247, 0.2);
+  color: #d8b4fe;
+}
+
+.pulse-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.session-badge.regular .pulse-dot,
+.session-badge.pre .pulse-dot,
+.session-badge.after .pulse-dot {
+  animation: livePulse 1.5s ease-in-out infinite;
+}
+
+@keyframes livePulse {
+  0%, 100% { opacity: 1; transform: scale(1); }
+  50% { opacity: 0.35; transform: scale(0.75); }
+}
+
+.live-toggle-btn {
+  border: 1px solid var(--border);
+  background: rgba(15, 23, 42, 0.65);
+  color: var(--text-muted);
+  font-size: 0.73rem;
+  font-weight: 700;
+  padding: 3px 9px;
+  border-radius: 999px;
+  cursor: pointer;
+  font-family: inherit;
+  transition: all 0.15s;
+}
+
+.live-toggle-btn.active {
+  border-color: rgba(56, 189, 248, 0.45);
+  background: rgba(56, 189, 248, 0.14);
+  color: #7dd3fc;
+}
+
+.session-mini-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--text-muted);
+  background: rgba(148, 163, 184, 0.12);
+  padding: 2px 7px;
+  border-radius: 6px;
+}
+
+.extended-price-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+  padding: 7px 10px;
+  border-radius: 9px;
+  background: rgba(56, 189, 248, 0.08);
+  border: 1px solid rgba(56, 189, 248, 0.2);
+  font-size: 0.86rem;
+}
+
+.extended-label {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: #bae6fd;
+}
+
+.extended-price {
+  font-size: 1.05rem;
+  font-weight: 800;
+  color: #f8fafc;
+}
+
+.extended-change {
+  font-size: 0.82rem;
+  font-weight: 700;
+}
+
+.extended-change.up { color: #34d399; }
+.extended-change.down { color: #fb7185; }
+
+.tick-flash-up {
+  animation: flashUp 0.75s ease;
+}
+
+.tick-flash-down {
+  animation: flashDown 0.75s ease;
+}
+
+@keyframes flashUp {
+  0% { color: #34d399; }
+  100% { color: inherit; }
+}
+
+@keyframes flashDown {
+  0% { color: #fb7185; }
+  100% { color: inherit; }
 }
 
 .hero-price {

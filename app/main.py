@@ -20,7 +20,7 @@ from app.config import (
 )
 from app.services.ai_summarizer import enrich_bundle_with_korean_ai
 from app.services.notifier import send_briefing_notification, send_new_items_notification
-from app.services.stock_fetcher import fetch_stock_bundle, search_stocks
+from app.services.stock_fetcher import fetch_live_quote, fetch_stock_bundle, search_stocks
 
 STATIC_DIR = Path(__file__).resolve().parent / "static"
 
@@ -139,6 +139,16 @@ async def server_info() -> dict[str, Any]:
 async def api_search(q: str = Query(default="", max_length=60)) -> dict[str, Any]:
     results = await search_stocks(q)
     return {"results": results}
+
+
+@app.get("/api/quote/{symbol}")
+async def api_live_quote(symbol: str) -> dict[str, Any]:
+    try:
+        return await fetch_live_quote(symbol)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"실시간 시세 조회 실패: {exc}") from exc
 
 
 @app.get("/api/stock/{symbol}")

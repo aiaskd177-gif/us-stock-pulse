@@ -98,9 +98,24 @@
 
         <div class="hero-metrics-grid">
           <div class="price-block">
+            <div class="live-status-row">
+              <span id="sessionBadge" class="session-badge closed">
+                <span class="pulse-dot"></span>
+                <span id="sessionBadgeText">장 상태 확인 중</span>
+              </span>
+              <button type="button" id="liveToggleBtn" class="live-toggle-btn active" title="10초마다 실시간 가격 자동 갱신 켜기/끄기">
+                ⚡ 실시간 ON
+              </button>
+            </div>
             <div class="price-main-row">
+              <span id="regularLabel" class="session-mini-label">본장</span>
               <span id="heroPrice" class="hero-price">$0.00</span>
               <span id="heroChange" class="price-change">+0.00 (+0.00%)</span>
+            </div>
+            <div id="extendedPriceRow" class="extended-price-row hidden">
+              <span id="extendedLabel" class="extended-label">🌅 프리마켓</span>
+              <strong id="extendedPrice" class="extended-price">$0.00</strong>
+              <span id="extendedChange" class="extended-change">+0.00 (+0.00%)</span>
             </div>
             <div id="heroRangeMeta" class="price-submeta"></div>
           </div>
