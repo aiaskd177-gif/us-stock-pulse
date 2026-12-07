@@ -559,8 +559,11 @@ async def _fetch_naver_stock(client: httpx.AsyncClient, symbol: str) -> dict[str
     # Try NASDAQ (.O), NYSE (.N), AMEX (.A)
     reuters_code = ""
     basic: dict[str, Any] = {}
-    for suffix in (".O", ".N", ".A", ""):
-        code = f"{symbol}{suffix}"
+    candidates = [f"{symbol}.O", f"{symbol}.N", f"{symbol}.A", symbol]
+    if "-" in symbol:
+        u = symbol.replace("-", "_")
+        candidates = [f"{u}.N", f"{u}.O", f"{symbol}.N"] + candidates
+    for code in candidates:
         try:
             resp = await client.get(f"https://api.stock.naver.com/stock/{quote_plus(code)}/basic", timeout=6.0)
             if resp.status_code == 200:
@@ -635,6 +638,7 @@ async def _fetch_naver_stock(client: httpx.AsyncClient, symbol: str) -> dict[str
             pass
 
     return {
+        "reuters_code": reuters_code,
         "price": round(price, 2) if price is not None else None,
         "previous_close": prev_close,
         "change": round(change, 2) if change is not None else None,
@@ -646,6 +650,190 @@ async def _fetch_naver_stock(client: httpx.AsyncClient, symbol: str) -> dict[str
         "name": basic.get("stockNameEng") or "",
         "sparkline": sparkline,
     }
+
+
+def _parse_naver_dt(dt_str: str) -> datetime:
+    s = re.sub(r"[^0-9]", "", str(dt_str or ""))
+    kst = timezone(timedelta(hours=9))
+    try:
+        if len(s) >= 14:
+            return datetime.strptime(s[:14], "%Y%m%d%H%M%S").replace(tzinfo=kst).astimezone(timezone.utc)
+        if len(s) >= 12:
+            return datetime.strptime(s[:12], "%Y%m%d%H%M").replace(tzinfo=kst).astimezone(timezone.utc)
+    except Exception:
+        pass
+    return datetime.now(timezone.utc)
+
+
+async def _fetch_naver_korean_news(
+    client: httpx.AsyncClient,
+    reuters_code: str,
+    symbol: str,
+    kr_name: str = "",
+    en_name: str = "",
+) -> list[dict[str, Any]]:
+    """Fetch professionally written/translated Korean financial news WITH real article body summaries."""
+    if not reuters_code:
+        return []
+
+    keywords = [k.lower() for k in [symbol, kr_name, (en_name.split()[0] if en_name else "")] if k and len(k) >= 2]
+
+    def relevance_score(title: str, body: str) -> int:
+        blob = f"{title} {body}".lower()
+        score = 0
+        for kw in keywords:
+            if kw in title.lower():
+                score += 3
+            elif kw in blob:
+                score += 1
+        return score
+
+    async def get_world() -> list[dict[str, Any]]:
+        try:
+            url = f"https://api.stock.naver.com/news/worldStock/{quote_plus(reuters_code)}?pageSize=12&page=1"
+            resp = await client.get(url, timeout=6.0)
+            if resp.status_code != 200:
+                return []
+            rows = resp.json()
+            if not isinstance(rows, list):
+                return []
+            out: list[dict[str, Any]] = []
+            for x in rows:
+                title = _clean_html(x.get("tit") or "")
+                body = _clean_html(x.get("subcontent") or "")
+                if not title or len(body) < 25:
+                    continue
+                oid = str(x.get("oid") or "fnGuide")
+                aid = str(x.get("aid") or "")
+                office = (x.get("ohnm") or "해외 외신").strip()
+                dt = _parse_naver_dt(x.get("dt") or "")
+                link = (
+                    f"https://m.stock.naver.com/worldstock/stock/{quote_plus(reuters_code)}/news/worldnews/{aid}/{oid}"
+                    if aid
+                    else f"https://m.stock.naver.com/worldstock/stock/{quote_plus(reuters_code)}/news"
+                )
+                out.append(
+                    {
+                        "id": _make_id("nvw", f"{symbol}:{aid}:{title}"),
+                        "category": "news",
+                        "source": f"{office} (외신 전문번역)",
+                        "source_badge": "외신 번역",
+                        "title": title,
+                        "snippet": body[:320],
+                        "url": link,
+                        "published_at": dt.isoformat(),
+                        "published_label": format_relative_kr(dt),
+                        "sentiment": _guess_sentiment(f"{title} {body}", "news"),
+                        "_rel": relevance_score(title, body),
+                    }
+                )
+            return out
+        except Exception:
+            return []
+
+    async def get_domestic() -> list[dict[str, Any]]:
+        try:
+            url = f"https://m.stock.naver.com/api/news/stock/{quote_plus(reuters_code)}?pageSize=12&page=1"
+            resp = await client.get(url, timeout=6.0)
+            if resp.status_code != 200:
+                return []
+            groups = resp.json()
+            if not isinstance(groups, list):
+                return []
+            out: list[dict[str, Any]] = []
+            for grp in groups:
+                for x in grp.get("items") or []:
+                    title = _clean_html(x.get("titleFull") or x.get("title") or "")
+                    body = _clean_html(x.get("body") or "")
+                    if not title or len(body) < 25:
+                        continue
+                    office = (x.get("officeName") or "국내 언론").strip()
+                    oid = str(x.get("officeId") or "")
+                    aid = str(x.get("articleId") or "")
+                    dt = _parse_naver_dt(x.get("datetime") or "")
+                    link = (
+                        f"https://n.news.naver.com/mnews/article/{oid}/{aid}"
+                        if (oid and aid)
+                        else f"https://m.stock.naver.com/worldstock/stock/{quote_plus(reuters_code)}/news"
+                    )
+                    out.append(
+                        {
+                            "id": _make_id("nvm", f"{symbol}:{oid}:{aid}"),
+                            "category": "news",
+                            "source": office,
+                            "source_badge": "국내 보도",
+                            "title": title,
+                            "snippet": body[:320],
+                            "url": link,
+                            "published_at": dt.isoformat(),
+                            "published_label": format_relative_kr(dt),
+                            "sentiment": _guess_sentiment(f"{title} {body}", "news"),
+                            "_rel": relevance_score(title, body),
+                        }
+                    )
+            return out
+        except Exception:
+            return []
+
+    world_items, dom_items = await asyncio.gather(get_world(), get_domestic())
+    combined = world_items + dom_items
+    # Prefer stock-relevant items first, then newest
+    relevant = [it for it in combined if it.get("_rel", 0) > 0]
+    chosen = relevant if len(relevant) >= 4 else combined
+    chosen.sort(key=lambda x: (x.get("_rel", 0) > 0, x.get("published_at", "")), reverse=True)
+    for it in chosen:
+        it.pop("_rel", None)
+    return chosen[:8]
+
+
+async def _enrich_missing_snippets(client: httpx.AsyncClient, items: list[dict[str, Any]], max_fetch: int = 8) -> None:
+    """Fetch real og:description / meta description / lead paragraph for English articles missing a body snippet."""
+    targets = [
+        it
+        for it in items
+        if not (it.get("snippet") or "").strip()
+        and (it.get("url") or "").startswith("http")
+        and "news.google.com/rss/articles" not in (it.get("url") or "")
+        and "news.google.com/search" not in (it.get("url") or "")
+    ][:max_fetch]
+    if not targets:
+        return
+
+    sem = asyncio.Semaphore(5)
+
+    async def fetch_one(it: dict[str, Any]) -> None:
+        async with sem:
+            try:
+                resp = await client.get(it["url"], timeout=3.0)
+                if resp.status_code != 200 or "text/html" not in (resp.headers.get("content-type") or ""):
+                    return
+                soup = BeautifulSoup(resp.text[:80000], "html.parser")
+                desc = ""
+                for sel in (
+                    'meta[property="og:description"]',
+                    'meta[name="description"]',
+                    'meta[name="twitter:description"]',
+                ):
+                    tag = soup.select_one(sel)
+                    if tag and tag.get("content"):
+                        cand = _clean_html(tag.get("content"))
+                        if len(cand) >= 40 and cand.lower()[:30] != (it.get("title") or "").lower()[:30]:
+                            desc = cand
+                            break
+                if not desc:
+                    for p in soup.select("article p, main p, p")[:6]:
+                        txt = _clean_html(p.get_text(" ", strip=True))
+                        if len(txt) >= 65 and not any(
+                            bad in txt.lower() for bad in ("cookie", "subscribe", "sign in", "javascript")
+                        ):
+                            desc = txt
+                            break
+                if desc:
+                    it["snippet"] = desc[:300]
+            except Exception:
+                pass
+
+    await asyncio.gather(*(fetch_one(it) for it in targets))
 
 
 def _compute_session_state(market_status: str, extended: dict[str, Any] | None) -> str:
@@ -998,7 +1186,10 @@ async def _fetch_google_news_rss(
                     title, source = parts[0].strip(), parts[1].strip()
             link = entry.get("link") or ""
             summary = _clean_html(entry.get("summary") or "")
-            if summary.lower().startswith(title.lower()[:30]):
+            # Google News RSS summary usually repeats "<title> <source>"; discard if redundant
+            norm_t = re.sub(r"[^a-z0-9가-힣]", "", title.lower())
+            norm_s = re.sub(r"[^a-z0-9가-힣]", "", summary.lower())
+            if not norm_s or norm_s.startswith(norm_t[:24]) or len(norm_s) <= len(norm_t) + 20:
                 summary = ""
             dt = _parse_datetime(entry.get("published") or entry.get("updated"))
             items.append(
@@ -1297,6 +1488,17 @@ async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> dict[s
             reddit_task,
         )
 
+        # Fetch rich Naver Korean/Reuters news (with real article bodies!) using resolved reuters_code
+        naver_news = await _fetch_naver_korean_news(
+            client,
+            naver_data.get("reuters_code") or f"{sym}.O",
+            sym,
+            kr_name=naver_data.get("kr_name") or kr_alias,
+            en_name=naver_data.get("name") or "",
+        )
+        # Fetch real article meta descriptions for English Yahoo/Stocktwits articles missing snippets
+        await _enrich_missing_snippets(client, yf_data["yf_news"][:6] + st_items[:4], max_fetch=8)
+
     # Merge quote cleanly: Yahoo Finance -> Naver Foreign Stock -> Finviz -> Yahoo Chart v8
     quote = dict(yf_data["quote"])
     for fallback in (naver_data, finviz_data, yf_chart):
@@ -1346,8 +1548,10 @@ async def fetch_stock_bundle(symbol: str, force_refresh: bool = False) -> dict[s
         quote.get("extended"),
     )
 
-    # Merge news (mix native Korean + US financial news)
-    news_items = _dedupe_items(kr_news_rss[:4] + yf_data["yf_news"] + news_rss, limit=10)
+    # Merge news: prioritize rich Korean/Reuters articles WITH real body summaries, plus top US breaking news
+    rich_news = naver_news[:6] + [n for n in yf_data["yf_news"] if n.get("snippet")][:4]
+    fallback_news = yf_data["yf_news"] + kr_news_rss[:3] + news_rss[:4]
+    news_items = _dedupe_items(rich_news + fallback_news, limit=10)
     sns_items = _dedupe_items(rd_items + st_items + sns_rumor_rss, limit=12)
 
     # Merge structured analyst ratings (Yahoo + Finviz fallback!) then analyst news

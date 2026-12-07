@@ -160,13 +160,68 @@ async def _translate_single(client: httpx.AsyncClient, text: str) -> str:
     return clean
 
 
+def _polish_korean_finance(text: str) -> str:
+    """Fix common awkward literal machine-translation phrases in US stock news."""
+    if not text:
+        return ""
+    s = text.strip()
+    replacements = [
+        ("가격 목표", "목표주가"),
+        ("목표 가격", "목표주가"),
+        ("충전할 시간", "매수할 타이밍"),
+        ("적재할 시간", "매수할 타이밍"),
+        ("공유가 ", "주가가 "),
+        ("공유는 ", "주식은 "),
+        ("주식 공유", "주식"),
+        ("초과 성과", "시장수익률 상회(Outperform)"),
+        ("저조한 성과", "시장수익률 하회(Underperform)"),
+        ("구매 등급", "매수(Buy) 의견"),
+        ("판매 등급", "매도(Sell) 의견"),
+        ("보유 등급", "보유(Hold) 의견"),
+        ("수익 보고서", "실적 발표"),
+        ("수익 추정치", "실적 예상치"),
+        ("수익 가이던스", "실적 가이던스"),
+        ("집회를 이어", "랠리를 이어"),
+        ("주식 집회", "주가 랠리"),
+        ("짧은 관심", "공매도 잔고"),
+        ("짧은 압박", "숏스퀴즈"),
+        ("황소 사례", "강세 논리"),
+        ("곰 사례", "약세 논리"),
+        ("강세장 케이스", "강세 논리"),
+        ("약세장 케이스", "약세 논리"),
+    ]
+    for old, new in replacements:
+        s = s.replace(old, new)
+    return s
+
+
+def _clean_clip(text: str, max_len: int) -> str:
+    s = re.sub(r"\s+", " ", (text or "")).strip()
+    if len(s) <= max_len:
+        return s
+    cut = s[:max_len]
+    # Avoid chopping a word in half
+    last_space = cut.rfind(" ")
+    if last_space > max_len * 0.65:
+        cut = cut[:last_space]
+    return cut.rstrip(" ,;:-") + "…"
+
+
+def _extract_clients5_item(item: Any) -> str:
+    if isinstance(item, str):
+        return item.strip()
+    if isinstance(item, list) and item:
+        return str(item[0]).strip()
+    return ""
+
+
 async def _batch_translate_to_ko(client: httpx.AsyncClient, texts: list[str]) -> dict[str, str]:
     """Translate many English strings in very few HTTP calls so shared cloud IPs don't hit rate limits."""
     result: dict[str, str] = {}
     pending: list[str] = []
     seen: set[str] = set()
     for raw in texts:
-        clean = (raw or "").strip()[:350]
+        clean = _clean_clip(raw, 350)
         if not clean:
             continue
         if _is_mostly_korean(clean):
@@ -194,7 +249,7 @@ async def _batch_translate_to_ko(client: httpx.AsyncClient, texts: list[str]) ->
                 data = resp.json()
                 if isinstance(data, list) and len(data) == len(chunk):
                     for src_t, tr_item in zip(chunk, data):
-                        tr_txt = (tr_item[0] if isinstance(tr_item, list) else str(tr_item)).strip()
+                        tr_txt = _extract_clients5_item(tr_item)
                         if tr_txt and _is_mostly_korean(tr_txt):
                             _TRANSLATE_CACHE[src_t] = tr_txt
                             result[src_t] = tr_txt
@@ -317,12 +372,12 @@ async def _summarize_free_fallback(bundle: dict[str, Any]) -> dict[str, Any]:
     for item in all_items:
         if item.get("category") == "analyst" and item.get("firm"):
             continue
-        title = (item.get("title") or "").strip()
-        snippet = (item.get("snippet") or "").strip()
+        title = _clean_clip(item.get("title") or "", 350)
+        snippet = _clean_clip(item.get("snippet") or "", 240)
         if title:
-            texts_to_translate.append(title[:350])
-        if snippet and snippet.lower()[:35] != title.lower()[:35]:
-            texts_to_translate.append(snippet[:240])
+            texts_to_translate.append(title)
+        if snippet and snippet.lower()[:30] != title.lower()[:30]:
+            texts_to_translate.append(snippet)
 
     async with httpx.AsyncClient() as client:
         tr_map = await _batch_translate_to_ko(client, texts_to_translate)
@@ -338,25 +393,26 @@ async def _summarize_free_fallback(bundle: dict[str, Any]) -> dict[str, Any]:
             }
             continue
 
-        raw_title = (item.get("title") or "").strip()
-        raw_snippet = (item.get("snippet") or "").strip()
-        ko_title = tr_map.get(raw_title[:350], raw_title)
+        raw_title = _clean_clip(item.get("title") or "", 350)
+        raw_snippet = _clean_clip(item.get("snippet") or "", 300)
+        ko_title = _polish_korean_finance(tr_map.get(raw_title, raw_title))
         ko_snippet = (
-            tr_map.get(raw_snippet[:240], raw_snippet)
-            if raw_snippet and raw_snippet.lower()[:35] != raw_title.lower()[:35]
+            _polish_korean_finance(tr_map.get(raw_snippet, raw_snippet))
+            if raw_snippet and raw_snippet.lower()[:30] != raw_title.lower()[:30]
             else ""
         )
 
+        source_name = item.get("source") or "외신"
         if item.get("category") == "sns":
             if ko_snippet and ko_snippet != ko_title:
-                ko_summary = f"[커뮤니티/SNS 반응] {ko_snippet}"
+                ko_summary = ko_snippet
             else:
-                ko_summary = f"[커뮤니티/SNS 반응] {ko_title} (원문에서 투자자 댓글과 맥락을 확인하세요.)"
+                ko_summary = f"{source_name}에서 언급된 커뮤니티 반응·루머입니다. 상세 댓글과 맥락은 아래 원문에서 확인하세요."
         else:
             ko_summary = (
                 ko_snippet
                 if ko_snippet
-                else f"{ko_title}에 관한 최신 보도입니다. 자세한 내용은 아래 원문에서 확인할 수 있습니다."
+                else f"{source_name} 보도 기사입니다. 본문 전문은 아래 원문 보기 링크에서 확인하세요."
             )
 
         item_map[item["id"]] = {

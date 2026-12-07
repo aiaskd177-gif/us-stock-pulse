@@ -430,6 +430,188 @@
       </svg>`;
   }
 
+  // ---- Client-side Korean Translation Safety Net (bypasses Render shared IP limits) ----
+  const _clientTrCache = new Map();
+
+  function isMostlyKorean(text) {
+    const s = String(text || "").trim();
+    if (!s) return true;
+    const krChars = (s.match(/[가-힣]/g) || []).length;
+    const enChars = (s.match(/[A-Za-z]/g) || []).length;
+    return krChars >= 4 && krChars >= enChars * 0.25;
+  }
+
+  function polishKoreanFinance(text) {
+    let s = String(text || "").trim();
+    const pairs = [
+      ["가격 목표", "목표주가"],
+      ["목표 가격", "목표주가"],
+      ["충전할 시간", "매수할 타이밍"],
+      ["적재할 시간", "매수할 타이밍"],
+      ["공유가 ", "주가가 "],
+      ["공유는 ", "주식은 "],
+      ["초과 성과", "시장수익률 상회"],
+      ["저조한 성과", "시장수익률 하회"],
+      ["수익 보고서", "실적 발표"],
+      ["수익 추정치", "실적 예상치"],
+      ["짧은 관심", "공매도 잔고"],
+      ["짧은 압박", "숏스퀴즈"],
+    ];
+    for (const [a, b] of pairs) s = s.split(a).join(b);
+    return s;
+  }
+
+  function needsKoreanTranslation(text) {
+    const s = String(text || "").trim();
+    if (!s || s.length < 6) return false;
+    // Skip clean Korean source fallback lines (no English to translate)
+    if (s.includes("본문 전문은 아래 원문 보기 링크에서 확인하세요") || s.includes("상세 댓글과 맥락은 아래 원문에서 확인하세요")) {
+      return false;
+    }
+    const stripped = s
+      .replace(/^\[커뮤니티\/SNS 반응\]\s*/g, "")
+      .replace(/^(최신 뉴스|SNS·루머 동향|월가 평가):\s*/g, "")
+      .trim();
+    if (!stripped) return false;
+    return !isMostlyKorean(stripped);
+  }
+
+  async function clientBatchTranslate(texts) {
+    const out = {};
+    const pending = [];
+    const seen = new Set();
+    for (const raw of texts) {
+      const clean = String(raw || "").trim().slice(0, 320);
+      if (!clean || isMostlyKorean(clean)) {
+        if (clean) out[clean] = clean;
+        continue;
+      }
+      if (_clientTrCache.has(clean)) {
+        out[clean] = _clientTrCache.get(clean);
+        continue;
+      }
+      if (!seen.has(clean)) {
+        seen.add(clean);
+        pending.push(clean);
+      }
+    }
+
+    // Batch 8 items per request directly from the user's browser IP via CORS-enabled clients5
+    for (let i = 0; i < pending.length; i += 8) {
+      const chunk = pending.slice(i, i + 8);
+      try {
+        const params = new URLSearchParams();
+        params.append("client", "dict-chrome-ex");
+        params.append("sl", "en");
+        params.append("tl", "ko");
+        chunk.forEach((t) => params.append("q", t));
+        const resp = await fetch(`https://clients5.google.com/translate_a/t?${params.toString()}`);
+        if (resp.ok) {
+          const data = await resp.json();
+          if (Array.isArray(data) && data.length === chunk.length) {
+            chunk.forEach((src, idx) => {
+              const item = data[idx];
+              const tr = (Array.isArray(item) ? item[0] : String(item || "")).trim();
+              if (tr && isMostlyKorean(tr)) {
+                _clientTrCache.set(src, tr);
+                out[src] = tr;
+              }
+            });
+          }
+        }
+      } catch (_) {}
+    }
+
+    // Fallback via MyMemory for any leftover items (using user's personal IP)
+    const missing = pending.filter((t) => !out[t]);
+    for (const src of missing.slice(0, 8)) {
+      try {
+        const r = await fetch(
+          `https://api.mymemory.translated.net/get?q=${encodeURIComponent(src)}&langpair=en|ko`
+        );
+        if (r.ok) {
+          const j = await r.json();
+          const tr = (j?.responseData?.translatedText || "").trim();
+          if (tr && !tr.toUpperCase().includes("MYMEMORY WARNING") && isMostlyKorean(tr)) {
+            _clientTrCache.set(src, tr);
+            out[src] = tr;
+          }
+        }
+      } catch (_) {}
+    }
+    return out;
+  }
+
+  async function ensureKoreanTranslations(data) {
+    if (!data || data.using_gemini) return;
+    const sym = data.symbol;
+    const allItems = [...(data.news || []), ...(data.sns || []), ...(data.analyst || [])];
+    const toTranslate = [];
+
+    for (const it of allItems) {
+      if (it.category === "analyst" && it.firm) continue;
+      if (needsKoreanTranslation(it.ko_title || it.title)) {
+        toTranslate.push((it.title || it.ko_title || "").trim().slice(0, 320));
+      }
+      if (it.snippet && needsKoreanTranslation(it.ko_summary || it.snippet)) {
+        toTranslate.push(it.snippet.trim().slice(0, 240));
+      }
+    }
+
+    if (!toTranslate.length) return;
+
+    const trMap = await clientBatchTranslate(toTranslate);
+    // Abort if user switched to another stock while translating
+    if (!state.stockData || state.stockData.symbol !== sym) return;
+
+    let changed = false;
+    for (const it of allItems) {
+      if (it.category === "analyst" && it.firm) continue;
+      const rawTitle = (it.title || "").trim().slice(0, 320);
+      const rawSnip = (it.snippet || "").trim().slice(0, 240);
+
+      if (needsKoreanTranslation(it.ko_title || rawTitle) && trMap[rawTitle]) {
+        it.ko_title = polishKoreanFinance(trMap[rawTitle]);
+        changed = true;
+      }
+      if (needsKoreanTranslation(it.ko_summary || rawSnip)) {
+        const koSnip = rawSnip && trMap[rawSnip] ? polishKoreanFinance(trMap[rawSnip]) : "";
+        const sourceName = it.source || "외신";
+        if (it.category === "sns") {
+          it.ko_summary =
+            koSnip && koSnip !== it.ko_title
+              ? koSnip
+              : `${sourceName}에서 언급된 커뮤니티 반응·루머입니다. 상세 댓글과 맥락은 아래 원문에서 확인하세요.`;
+        } else {
+          it.ko_summary =
+            koSnip && koSnip !== it.ko_title
+              ? koSnip
+              : `${sourceName} 보도 기사입니다. 본문 전문은 아래 원문 보기 링크에서 확인하세요.`;
+        }
+        changed = true;
+      }
+    }
+
+    if (changed) {
+      // Also refresh top briefing key points with the translated Korean titles
+      const br = state.stockData.ai_briefing;
+      if (br) {
+        const news0 = state.stockData.news?.[0]?.ko_title;
+        const sns0 = state.stockData.sns?.[0]?.ko_title;
+        const anl0 = state.stockData.analyst?.[0]?.ko_title;
+        const pts = [];
+        if (news0) pts.push(`최신 뉴스: ${news0}`);
+        if (sns0) pts.push(`SNS·루머 동향: ${sns0}`);
+        if (anl0) pts.push(`월가 평가: ${anl0}`);
+        if (pts.length) {
+          br.key_points = pts;
+          $("briefingPoints").innerHTML = pts.map((p) => `<li>${escapeHtml(p)}</li>`).join("");
+        }
+      }
+      renderFeed();
+    }
+  }
+
   // ---- Stock Loading & Rendering ----
   async function loadStock(symbol, forceRefresh = false) {
     const sym = (symbol || "NVDA").toUpperCase().trim();
@@ -445,6 +627,8 @@
       const data = await apiFetch(`/api/stock/${encodeURIComponent(sym)}?refresh=${forceRefresh ? "true" : "false"}`);
       state.stockData = data;
       renderStock(data);
+      // Run browser-side Korean translation safety net if any item arrived untranslated
+      ensureKoreanTranslations(data);
     } catch (err) {
       $("errorBox").textContent = `⚠️ ${err.message}`;
       $("errorBox").classList.remove("hidden");
@@ -718,6 +902,11 @@
           ? `<a href="${escapeHtml(it.analysis_url)}" target="_blank" rel="noopener noreferrer" class="secondary-link">Yahoo 애널리스트 페이지 ↗</a>`
           : "";
 
+        const origTitleLine =
+          it.title && !isMostlyKorean(it.title)
+            ? `<div class="card-original-en">원제: ${escapeHtml(it.title)}</div>`
+            : "";
+
         return `
           <article class="feed-card">
             <div class="card-meta-row">
@@ -729,7 +918,7 @@
             <h3 class="card-title">${escapeHtml(it.ko_title || it.title)}</h3>
             ${analystBar}
             <p class="card-summary">${escapeHtml(it.ko_summary || "")}</p>
-            <div class="card-original-en">원제: ${escapeHtml(it.title || "")}</div>
+            ${origTitleLine}
             <div class="card-footer">
               <a href="${escapeHtml(primaryUrl)}" target="_blank" rel="noopener noreferrer" class="source-link-btn">
                 원문 보기 ↗
